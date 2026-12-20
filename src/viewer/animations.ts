@@ -25,9 +25,9 @@ export interface CuteAnimationMeta {
   duration: number;
 }
 
-type Vec3 = [number, number, number];
+export type Vec3 = [number, number, number];
 
-interface BoneRest {
+export interface BoneRest {
   bone: THREE.Object3D;
   localQuat: THREE.Quaternion;
   localPos: THREE.Vector3;
@@ -35,6 +35,12 @@ interface BoneRest {
   charQuatInv: THREE.Quaternion;
   parentCharQuatInv: THREE.Quaternion;
   parentScale: THREE.Vector3;
+}
+
+export interface RigFinder {
+  findBone(...patterns: string[]): THREE.Object3D | null;
+  findBones(pattern: RegExp): THREE.Object3D[];
+  getRest(bone: THREE.Object3D): BoneRest;
 }
 
 interface ClipBuilder {
@@ -96,7 +102,7 @@ function snappy(s: number): number {
   return Math.sin(s) + 0.16 * Math.sin(s * 3);
 }
 
-function createClipBuilder(rootObject: THREE.Object3D): ClipBuilder {
+export function createRigFinder(rootObject: THREE.Object3D): RigFinder {
   rootObject.updateMatrixWorld(true);
 
   const rootWorldQ = new THREE.Quaternion();
@@ -155,9 +161,6 @@ function createClipBuilder(rootObject: THREE.Object3D): ClipBuilder {
     return r;
   };
 
-  const rotTracks = new Map<THREE.Object3D, Map<number, THREE.Quaternion>>();
-  const locTracks = new Map<THREE.Object3D, Map<number, THREE.Vector3>>();
-
   const findBone = (...patterns: string[]): THREE.Object3D | null => {
     for (const p of patterns) {
       const exact = byName.get(p);
@@ -183,6 +186,14 @@ function createClipBuilder(rootObject: THREE.Object3D): ClipBuilder {
     }
     return out;
   };
+
+  return { findBone, findBones, getRest };
+}
+
+function createClipBuilder(rootObject: THREE.Object3D): ClipBuilder {
+  const { findBone, findBones, getRest } = createRigFinder(rootObject);
+  const rotTracks = new Map<THREE.Object3D, Map<number, THREE.Quaternion>>();
+  const locTracks = new Map<THREE.Object3D, Map<number, THREE.Vector3>>();
 
   const keyRot = (bone: THREE.Object3D | null, frame: number, deg: Vec3): void => {
     if (!bone) return;
@@ -294,7 +305,7 @@ function createClipBuilder(rootObject: THREE.Object3D): ClipBuilder {
   return { findBone, findBones, keyRot, keyLoc, keyChainWave, build };
 }
 
-interface FaceRig {
+export interface FaceRig {
   eyeBallL: THREE.Object3D | null;
   eyeBallR: THREE.Object3D | null;
   upperLidL: THREE.Object3D[];
@@ -322,7 +333,7 @@ interface FaceRig {
   cheeksR: THREE.Object3D[];
 }
 
-interface HumanoidRig {
+export interface HumanoidRig {
   hips: THREE.Object3D | null;
   spine: THREE.Object3D | null;
   chest: THREE.Object3D | null;
@@ -358,7 +369,7 @@ interface HumanoidRig {
   armRestDrop: number;
 }
 
-function mapRig(b: ClipBuilder, isKay: boolean): HumanoidRig {
+export function mapRig(b: Pick<RigFinder, 'findBone' | 'findBones'>, isKay: boolean): HumanoidRig {
   const tail = b
     .findBones(/^Tail_Jnt\d+/i)
     .sort((a, c) => {
@@ -457,7 +468,7 @@ function mapRig(b: ClipBuilder, isKay: boolean): HumanoidRig {
   };
 }
 
-interface FaceExpr {
+export interface FaceExpr {
   blinkL?: number;      // 0..1 close left eye
   blinkR?: number;      // 0..1 close right eye
   smileEyes?: number;   // 0..1 happy crescent ^ ^ eyes
@@ -471,8 +482,13 @@ interface FaceExpr {
   gazeY?: number;       // -1..+1 vertical eye gaze (+Y = up)
 }
 
-/** Animates Kay's 91-bone facial rig cleanly in head-aligned meter offsets. */
-function keyFace(b: ClipBuilder, rig: HumanoidRig, frame: number, expr: FaceExpr): void {
+/** Shared facial rig solver (head-aligned degree rotations & meter offsets). */
+export function forEachFaceTransform(
+  rig: HumanoidRig,
+  expr: FaceExpr,
+  onRot: (bone: THREE.Object3D | null, deg: Vec3) => void,
+  onLoc: (bone: THREE.Object3D | null, meters: Vec3) => void,
+): void {
   const f = rig.face;
   const blL = clamp01(expr.blinkL ?? 0);
   const blR = clamp01(expr.blinkR ?? 0);
@@ -487,8 +503,8 @@ function keyFace(b: ClipBuilder, rig: HumanoidRig, frame: number, expr: FaceExpr
   const gazeY = expr.gazeY ?? 0;
 
   // Eyeball gaze tracking
-  b.keyRot(f.eyeBallL, frame, [-gazeY * 12, gazeX * 14, 0]);
-  b.keyRot(f.eyeBallR, frame, [-gazeY * 12, gazeX * 14, 0]);
+  onRot(f.eyeBallL, [-gazeY * 12, gazeX * 14, 0]);
+  onRot(f.eyeBallR, [-gazeY * 12, gazeX * 14, 0]);
 
   // Eyelids: drop upper ring strongly for blink/wink/happy crescent, lift slightly when excited
   const upL = -0.0175 * blL - 0.0042 * smE + 0.0038 * wide * (1 - blL);
@@ -498,80 +514,91 @@ function keyFace(b: ClipBuilder, rig: HumanoidRig, frame: number, expr: FaceExpr
   const corL = -0.0045 * blL + 0.002 * smE;
   const corR = -0.0045 * blR + 0.002 * smE;
 
-  for (const bone of f.upperLidL) b.keyLoc(bone, frame, [0, upL, 0.0012 * blL]);
-  for (const bone of f.upperLidR) b.keyLoc(bone, frame, [0, upR, 0.0012 * blR]);
-  for (const bone of f.lowerLidL) b.keyLoc(bone, frame, [0, loL, 0.0008 * smE]);
-  for (const bone of f.lowerLidR) b.keyLoc(bone, frame, [0, loR, 0.0008 * smE]);
-  for (const bone of f.cornerLidL) b.keyLoc(bone, frame, [0, corL, 0]);
-  for (const bone of f.cornerLidR) b.keyLoc(bone, frame, [0, corR, 0]);
-  b.keyLoc(f.lidFoldL, frame, [0, upL * 0.48, 0]);
-  b.keyLoc(f.lidFoldR, frame, [0, upR * 0.48, 0]);
+  for (const bone of f.upperLidL) onLoc(bone, [0, upL, 0.0012 * blL]);
+  for (const bone of f.upperLidR) onLoc(bone, [0, upR, 0.0012 * blR]);
+  for (const bone of f.lowerLidL) onLoc(bone, [0, loL, 0.0008 * smE]);
+  for (const bone of f.lowerLidR) onLoc(bone, [0, loR, 0.0008 * smE]);
+  for (const bone of f.cornerLidL) onLoc(bone, [0, corL, 0]);
+  for (const bone of f.cornerLidR) onLoc(bone, [0, corR, 0]);
+  onLoc(f.lidFoldL, [0, upL * 0.48, 0]);
+  onLoc(f.lidFoldR, [0, upR * 0.48, 0]);
 
   // Cheeks lift gently on smiles / laughing eyes
   const cheekY = 0.0038 * Math.max(smile, smE);
-  for (const bone of f.cheeksL) b.keyLoc(bone, frame, [0.0012 * smile, cheekY, 0.0015 * Math.max(smile, smE)]);
-  for (const bone of f.cheeksR) b.keyLoc(bone, frame, [-0.0012 * smile, cheekY, 0.0015 * Math.max(smile, smE)]);
+  for (const bone of f.cheeksL) onLoc(bone, [0.0012 * smile, cheekY, 0.0015 * Math.max(smile, smE)]);
+  for (const bone of f.cheeksR) onLoc(bone, [-0.0012 * smile, cheekY, 0.0015 * Math.max(smile, smE)]);
 
   // Eyebrows: 5 strands from inner (i=0) to outer (i=4)
   for (let i = 0; i < f.browsL.length; i++) {
     const t = f.browsL.length > 1 ? i / (f.browsL.length - 1) : 0.5;
     const y = 0.0065 * browUp + 0.0045 * wide + (0.006 * (1 - t) - 0.0035 * t) * browShy - 0.003 * blL * (1 - wide);
-    b.keyLoc(f.browsL[i], frame, [0, y, 0.0005 * browUp]);
+    onLoc(f.browsL[i], [0, y, 0.0005 * browUp]);
   }
   for (let i = 0; i < f.browsR.length; i++) {
     const t = f.browsR.length > 1 ? i / (f.browsR.length - 1) : 0.5;
     const y = 0.0065 * browUp + 0.0045 * wide + (0.006 * (1 - t) - 0.0035 * t) * browShy - 0.003 * blR * (1 - wide);
-    b.keyLoc(f.browsR[i], frame, [0, y, 0.0005 * browUp]);
+    onLoc(f.browsR[i], [0, y, 0.0005 * browUp]);
   }
 
   // Mouth corners: smile lifts outward/up & gently forward so teeth stay cleanly behind lips
   const cX = 0.0036 * smile - 0.0052 * pout;
   const cY = 0.0052 * smile - 0.0014 * open + 0.0012 * pout;
   const cZ = 0.0032 * pout + 0.0018 * smile;
-  b.keyLoc(f.lipCornerL, frame, [cX, cY, cZ]);
-  b.keyLoc(f.lipCornerR, frame, [-cX, cY, cZ]);
+  onLoc(f.lipCornerL, [cX, cY, cZ]);
+  onLoc(f.lipCornerR, [-cX, cY, cZ]);
 
   // Upper lip curve (1 = corner -> 7 = center)
   for (let i = 0; i < f.upperLipL.length; i++) {
     const midW = (i + 1) / Math.max(1, f.upperLipL.length);
     const edgeW = 1 - midW;
     const x = (0.003 * smile - 0.0042 * pout) * edgeW;
-    const y = 0.0048 * smile * edgeW + 0.0034 * open * midW + 0.0012 * pout * midW;
-    const z = 0.0028 * pout + 0.002 * smile + 0.001 * open;
-    b.keyLoc(f.upperLipL[i], frame, [x, y, z]);
+    const y = 0.0048 * smile * edgeW + 0.0042 * open * midW + 0.0012 * pout * midW;
+    const z = 0.0028 * pout + 0.0022 * smile + 0.0014 * open;
+    onLoc(f.upperLipL[i], [x, y, z]);
   }
   for (let i = 0; i < f.upperLipR.length; i++) {
     const midW = (i + 1) / Math.max(1, f.upperLipR.length);
     const edgeW = 1 - midW;
     const x = (-0.003 * smile + 0.0042 * pout) * edgeW;
-    const y = 0.0048 * smile * edgeW + 0.0034 * open * midW + 0.0012 * pout * midW;
-    const z = 0.0028 * pout + 0.002 * smile + 0.001 * open;
-    b.keyLoc(f.upperLipR[i], frame, [x, y, z]);
+    const y = 0.0048 * smile * edgeW + 0.0042 * open * midW + 0.0012 * pout * midW;
+    const z = 0.0028 * pout + 0.0022 * smile + 0.0014 * open;
+    onLoc(f.upperLipR[i], [x, y, z]);
   }
-  b.keyLoc(f.upperLipMid, frame, [0, 0.0036 * open + 0.0012 * pout + 0.001 * smile, 0.0032 * pout + 0.002 * smile]);
+  onLoc(f.upperLipMid, [0, 0.0045 * open + 0.0012 * pout + 0.001 * smile, 0.0032 * pout + 0.0024 * smile + 0.0014 * open]);
 
   // Lower lip + jaw drop for cheerful open "D" smile, "nya!", laughs & yawns
+  const lowerSmileLift = smile * (1 - open * 0.72);
   for (let i = 0; i < f.lowerLipL.length; i++) {
     const midW = (i + 1) / Math.max(1, f.lowerLipL.length);
     const edgeW = 1 - midW;
     const x = (0.0028 * smile - 0.0042 * pout) * edgeW;
-    const y = 0.0042 * smile * edgeW - 0.0115 * open * (0.35 + 0.65 * midW) - 0.0042 * pout * midW;
-    const z = 0.0028 * pout + 0.0018 * smile - 0.0015 * open;
-    b.keyLoc(f.lowerLipL[i], frame, [x, y, z]);
+    const y = 0.0038 * lowerSmileLift * edgeW - 0.0125 * open * (0.32 + 0.68 * midW) - 0.0042 * pout * midW;
+    const z = 0.0028 * pout + 0.0022 * smile - 0.0012 * open;
+    onLoc(f.lowerLipL[i], [x, y, z]);
   }
   for (let i = 0; i < f.lowerLipR.length; i++) {
     const midW = (i + 1) / Math.max(1, f.lowerLipR.length);
     const edgeW = 1 - midW;
     const x = (-0.0028 * smile + 0.0042 * pout) * edgeW;
-    const y = 0.0042 * smile * edgeW - 0.0115 * open * (0.35 + 0.65 * midW) - 0.0042 * pout * midW;
-    const z = 0.0028 * pout + 0.0018 * smile - 0.0015 * open;
-    b.keyLoc(f.lowerLipR[i], frame, [x, y, z]);
+    const y = 0.0038 * lowerSmileLift * edgeW - 0.0125 * open * (0.32 + 0.68 * midW) - 0.0042 * pout * midW;
+    const z = 0.0028 * pout + 0.0022 * smile - 0.0012 * open;
+    onLoc(f.lowerLipR[i], [x, y, z]);
   }
-  b.keyLoc(f.lowerLipMid, frame, [0, -0.0125 * open - 0.0048 * pout + 0.001 * smile, 0.003 * pout + 0.0016 * smile - 0.0015 * open]);
-  b.keyLoc(f.jaw, frame, [0, -0.0075 * open - 0.0025 * pout, -0.0018 * open]);
-  const teethBack = -0.0022 * (1 - open);
-  b.keyLoc(f.toothLower, frame, [0, -0.007 * open, teethBack]);
-  b.keyLoc(f.toothUpper, frame, [0, 0.0018 * open, teethBack]);
+  onLoc(f.lowerLipMid, [0, -0.0138 * open - 0.0048 * pout + 0.001 * lowerSmileLift, 0.003 * pout + 0.002 * smile - 0.0012 * open]);
+  onLoc(f.jaw, [0, -0.0085 * open - 0.0025 * pout, -0.002 * open]);
+  const teethBack = -0.0032 - 0.0006 * open;
+  onLoc(f.toothLower, [0, -0.0105 * open, teethBack]);
+  onLoc(f.toothUpper, [0, 0.0016 * open, teethBack]);
+}
+
+/** Animates Kay's 91-bone facial rig cleanly in head-aligned meter offsets. */
+function keyFace(b: ClipBuilder, rig: HumanoidRig, frame: number, expr: FaceExpr): void {
+  forEachFaceTransform(
+    rig,
+    expr,
+    (bone, deg) => b.keyRot(bone, frame, deg),
+    (bone, meters) => b.keyLoc(bone, frame, meters),
+  );
 }
 
 /** Natural graceful finger curl (never flat stiff paddles!). */

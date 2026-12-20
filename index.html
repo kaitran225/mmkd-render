@@ -242,6 +242,153 @@
           </div>
         </section>
 
+        <section class="group">
+          <div class="group-title"><span>04</span> Pose &amp; Rig</div>
+          <div class="preset-chips tight" id="pose-presets" role="group" aria-label="Pose presets">
+            <button class="chip active" type="button" data-pose="neutral">Neutral</button>
+            <button class="chip" type="button" data-pose="relaxed">Relaxed</button>
+            <button class="chip" type="button" data-pose="energetic">Energetic</button>
+            <button class="chip" type="button" data-pose="idol">Idol</button>
+            <button class="chip" type="button" data-pose="shy">Cute Shy</button>
+            <button class="chip" type="button" data-pose="power">Power</button>
+          </div>
+          <div class="row">
+            <label for="pose-arm-drop">Arm drop</label>
+            <input id="pose-arm-drop" type="range" min="-30" max="35" step="1" value="0" />
+            <output id="pose-arm-drop-out">0°</output>
+          </div>
+          <div class="row">
+            <label for="pose-arm-swing">Arm swing</label>
+            <input id="pose-arm-swing" type="range" min="-50" max="50" step="1" value="0" />
+            <output id="pose-arm-swing-out">0°</output>
+          </div>
+          <div class="row">
+            <label for="pose-arm-twist">Arm twist</label>
+            <input id="pose-arm-twist" type="range" min="-45" max="45" step="1" value="0" />
+            <output id="pose-arm-twist-out">0°</output>
+          </div>
+          <div class="row">
+            <label for="pose-elbow-bend">Elbow bend</label>
+            <input id="pose-elbow-bend" type="range" min="-35" max="75" step="1" value="0" />
+            <output id="pose-elbow-bend-out">0°</output>
+          </div>
+          <div class="row">
+            <label for="pose-shoulder-lift">Shoulder lift</label>
+            <input id="pose-shoulder-lift" type="range" min="-15" max="25" step="1" value="0" />
+            <output id="pose-shoulder-lift-out">0°</output>
+          </div>
+          <div class="row">
+            <label for="pose-torso-lean">Torso lean</label>
+            <input id="pose-torso-lean" type="range" min="-25" max="25" step="1" value="0" />
+            <output id="pose-torso-lean-out">0°</output>
+          </div>
+          <div class="row">
+            <label for="pose-torso-twist">Torso twist</label>
+            <input id="pose-torso-twist" type="range" min="-30" max="30" step="1" value="0" />
+            <output id="pose-torso-twist-out">0°</output>
+          </div>
+          <div class="row">
+            <label for="pose-head-tilt">Head tilt</label>
+            <input id="pose-head-tilt" type="range" min="-25" max="25" step="1" value="0" />
+            <output id="pose-head-tilt-out">0°</output>
+          </div>
+          <div class="row">
+            <label for="pose-head-nod">Head nod</label>
+            <input id="pose-head-nod" type="range" min="-20" max="20" step="1" value="0" />
+            <output id="pose-head-nod-out">0°</output>
+          </div>
+          <div class="rig-actions">
+            <button id="pose-reset" class="btn small ghost" type="button">Reset pose</button>
+          </div>
+        </section>
+
+        <section class="group">
+          <div class="group-title"><span>05</span> Face Expressions</div>
+          <div id="face-mode-note" class="hint tiny rig-mode-note">Waiting for rig…</div>
+          <div class="preset-chips tight" id="emotion-presets" role="group" aria-label="Emotion presets">
+            <button class="chip active" type="button" data-emotion="neutral">Neutral</button>
+            <button class="chip" type="button" data-emotion="happy">Happy</button>
+            <button class="chip" type="button" data-emotion="excited">Excited</button>
+            <button class="chip" type="button" data-emotion="wink">Wink</button>
+            <button class="chip" type="button" data-emotion="nya">Cat Nya</button>
+            <button class="chip" type="button" data-emotion="shy">Shy</button>
+            <button class="chip" type="button" data-emotion="sleepy">Sleepy</button>
+          </div>
+          <div class="row toggle-row">
+            <label for="face-lock-toggle">Lock face</label>
+            <input id="face-lock-toggle" type="checkbox" />
+            <output id="face-lock-out">blend</output>
+          </div>
+          <div class="row toggle-row">
+            <label for="face-autoblink-toggle">Auto blink</label>
+            <input id="face-autoblink-toggle" type="checkbox" />
+            <output id="face-autoblink-out">off</output>
+          </div>
+          <div class="row">
+            <label for="face-smile">Smile</label>
+            <input id="face-smile" type="range" min="0" max="1" step="0.01" value="0" />
+            <output id="face-smile-out">0.00</output>
+          </div>
+          <div class="row">
+            <label for="face-mouth-open">Mouth open</label>
+            <input id="face-mouth-open" type="range" min="0" max="1" step="0.01" value="0" />
+            <output id="face-mouth-open-out">0.00</output>
+          </div>
+          <div class="row">
+            <label for="face-pout">Pout / kiss</label>
+            <input id="face-pout" type="range" min="0" max="1" step="0.01" value="0" />
+            <output id="face-pout-out">0.00</output>
+          </div>
+          <div class="row">
+            <label for="face-blink">Blink</label>
+            <input id="face-blink" type="range" min="0" max="1" step="0.01" value="0" />
+            <output id="face-blink-out">0.00</output>
+          </div>
+          <div class="row">
+            <label for="face-wink-l">Wink left</label>
+            <input id="face-wink-l" type="range" min="0" max="1" step="0.01" value="0" />
+            <output id="face-wink-l-out">0.00</output>
+          </div>
+          <div class="row">
+            <label for="face-wink-r">Wink right</label>
+            <input id="face-wink-r" type="range" min="0" max="1" step="0.01" value="0" />
+            <output id="face-wink-r-out">0.00</output>
+          </div>
+          <div class="row">
+            <label for="face-smile-eyes">Smile eyes</label>
+            <input id="face-smile-eyes" type="range" min="0" max="1" step="0.01" value="0" />
+            <output id="face-smile-eyes-out">0.00</output>
+          </div>
+          <div class="row">
+            <label for="face-wide-eyes">Wide eyes</label>
+            <input id="face-wide-eyes" type="range" min="0" max="1" step="0.01" value="0" />
+            <output id="face-wide-eyes-out">0.00</output>
+          </div>
+          <div class="row">
+            <label for="face-brow-up">Brow lift</label>
+            <input id="face-brow-up" type="range" min="-1" max="1" step="0.01" value="0" />
+            <output id="face-brow-up-out">0.00</output>
+          </div>
+          <div class="row">
+            <label for="face-brow-shy">Brow shy</label>
+            <input id="face-brow-shy" type="range" min="0" max="1" step="0.01" value="0" />
+            <output id="face-brow-shy-out">0.00</output>
+          </div>
+          <div class="row">
+            <label for="face-gaze-x">Gaze X</label>
+            <input id="face-gaze-x" type="range" min="-1" max="1" step="0.01" value="0" />
+            <output id="face-gaze-x-out">0.00</output>
+          </div>
+          <div class="row">
+            <label for="face-gaze-y">Gaze Y</label>
+            <input id="face-gaze-y" type="range" min="-1" max="1" step="0.01" value="0" />
+            <output id="face-gaze-y-out">0.00</output>
+          </div>
+          <div class="rig-actions">
+            <button id="face-reset" class="btn small ghost" type="button">Reset face</button>
+          </div>
+        </section>
+
         <footer class="panel-footer">
           <div id="stats" class="stats mono">—</div>
           <div class="hint tiny">Drag orbit · Wheel zoom · Right-drag pan</div>

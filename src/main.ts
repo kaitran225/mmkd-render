@@ -9,6 +9,16 @@ import {
   type RenderParams,
   type TonemapMode,
 } from './viewer/materials';
+import {
+  DEFAULT_FACE_PARAMS,
+  DEFAULT_POSE_PARAMS,
+  EMOTION_PRESETS,
+  POSE_PRESETS,
+  type EmotionPresetId,
+  type FaceParams,
+  type PoseParams,
+  type PosePresetId,
+} from './viewer/rigController';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -20,6 +30,8 @@ const errorEl = $<HTMLDivElement>('error');
 const statsEl = $<HTMLDivElement>('stats');
 
 const params: RenderParams = { ...DEFAULT_RENDER_PARAMS };
+const poseParams: PoseParams = { ...DEFAULT_POSE_PARAMS };
+const faceParams: FaceParams = { ...DEFAULT_FACE_PARAMS };
 
 const app = new SceneApp(canvas, {
   onLoading(loading, text) {
@@ -79,6 +91,17 @@ const app = new SceneApp(canvas, {
     if (document.activeElement !== scrub) scrub.value = String(duration > 0 ? time / duration : 0);
     $('anim-time').textContent = `${time.toFixed(2)}s`;
     $('anim-play').textContent = playing ? 'Pause' : 'Play';
+  },
+  onRigInfo(info) {
+    const note = $('face-mode-note');
+    if (!info) {
+      note.textContent = 'Waiting for rig…';
+      return;
+    }
+    const parts: string[] = [];
+    if (info.hasBoneFace) parts.push('Bone facial rig');
+    if (info.morphCount > 0) parts.push(`${info.morphCount} morph targets`);
+    note.textContent = parts.length ? parts.join(' + ') : 'No facial rig detected';
   },
 });
 
@@ -369,6 +392,170 @@ function onSpeed(v: number): void {
   $('anim-speed-out').textContent = `${v.toFixed(2)}×`;
   app.setSpeed(v);
 }
+
+/* -------------------------------------------------------------------------- */
+/*  Pose & Rig controls                                                       */
+/* -------------------------------------------------------------------------- */
+
+const poseSliderMap: Array<[string, string, keyof PoseParams]> = [
+  ['pose-arm-drop', 'pose-arm-drop-out', 'armDrop'],
+  ['pose-arm-swing', 'pose-arm-swing-out', 'armSwing'],
+  ['pose-arm-twist', 'pose-arm-twist-out', 'armTwist'],
+  ['pose-elbow-bend', 'pose-elbow-bend-out', 'elbowBend'],
+  ['pose-shoulder-lift', 'pose-shoulder-lift-out', 'shoulderLift'],
+  ['pose-torso-lean', 'pose-torso-lean-out', 'torsoLean'],
+  ['pose-torso-twist', 'pose-torso-twist-out', 'torsoTwist'],
+  ['pose-head-tilt', 'pose-head-tilt-out', 'headTilt'],
+  ['pose-head-nod', 'pose-head-nod-out', 'headNod'],
+];
+
+function syncPoseUI(): void {
+  for (const [elId, outId, key] of poseSliderMap) {
+    const v = poseParams[key];
+    $<HTMLInputElement>(elId).value = String(v);
+    $<HTMLOutputElement>(outId).textContent = fmtDeg(v);
+  }
+}
+
+function clearActivePoseChips(): void {
+  document.querySelectorAll<HTMLButtonElement>('#pose-presets .chip').forEach((c) => {
+    c.classList.remove('active');
+  });
+}
+
+for (const [elId, outId, key] of poseSliderMap) {
+  const input = $<HTMLInputElement>(elId);
+  const out = $<HTMLOutputElement>(outId);
+  input.addEventListener('input', () => {
+    const v = parseFloat(input.value);
+    poseParams[key] = v;
+    out.textContent = fmtDeg(v);
+    clearActivePoseChips();
+    app.setPoseParams(poseParams);
+  });
+}
+
+document.querySelectorAll<HTMLButtonElement>('#pose-presets .chip').forEach((chip) => {
+  chip.addEventListener('click', () => {
+    const id = chip.dataset.pose as PosePresetId | undefined;
+    if (!id || !POSE_PRESETS[id]) return;
+    Object.assign(poseParams, POSE_PRESETS[id]);
+    syncPoseUI();
+    document.querySelectorAll<HTMLButtonElement>('#pose-presets .chip').forEach((c) => {
+      c.classList.toggle('active', c === chip);
+    });
+    app.setPoseParams(poseParams);
+  });
+});
+
+$('pose-reset').addEventListener('click', () => {
+  Object.assign(poseParams, DEFAULT_POSE_PARAMS);
+  syncPoseUI();
+  document.querySelectorAll<HTMLButtonElement>('#pose-presets .chip').forEach((c) => {
+    c.classList.toggle('active', c.dataset.pose === 'neutral');
+  });
+  app.setPoseParams(poseParams);
+});
+
+/* -------------------------------------------------------------------------- */
+/*  Face Expression controls                                                  */
+/* -------------------------------------------------------------------------- */
+
+type FaceNumericKey = Exclude<keyof FaceParams, 'lockFace' | 'autoBlink'>;
+
+const faceSliderMap: Array<[string, string, FaceNumericKey]> = [
+  ['face-smile', 'face-smile-out', 'smile'],
+  ['face-mouth-open', 'face-mouth-open-out', 'mouthOpen'],
+  ['face-pout', 'face-pout-out', 'pout'],
+  ['face-blink', 'face-blink-out', 'blink'],
+  ['face-wink-l', 'face-wink-l-out', 'winkL'],
+  ['face-wink-r', 'face-wink-r-out', 'winkR'],
+  ['face-smile-eyes', 'face-smile-eyes-out', 'smileEyes'],
+  ['face-wide-eyes', 'face-wide-eyes-out', 'wideEyes'],
+  ['face-brow-up', 'face-brow-up-out', 'browUp'],
+  ['face-brow-shy', 'face-brow-shy-out', 'browShy'],
+  ['face-gaze-x', 'face-gaze-x-out', 'gazeX'],
+  ['face-gaze-y', 'face-gaze-y-out', 'gazeY'],
+];
+
+const faceLockToggle = $<HTMLInputElement>('face-lock-toggle');
+const faceAutoBlinkToggle = $<HTMLInputElement>('face-autoblink-toggle');
+
+function syncFaceTogglesUI(): void {
+  faceLockToggle.checked = faceParams.lockFace;
+  $('face-lock-out').textContent = faceParams.lockFace ? 'locked' : 'blend';
+  faceAutoBlinkToggle.checked = faceParams.autoBlink;
+  $('face-autoblink-out').textContent = faceParams.autoBlink ? 'on' : 'off';
+}
+
+function syncFaceUI(): void {
+  for (const [elId, outId, key] of faceSliderMap) {
+    const v = faceParams[key];
+    $<HTMLInputElement>(elId).value = String(v);
+    $<HTMLOutputElement>(outId).textContent = v.toFixed(2);
+  }
+  syncFaceTogglesUI();
+}
+
+function clearActiveEmotionChips(): void {
+  document.querySelectorAll<HTMLButtonElement>('#emotion-presets .chip').forEach((c) => {
+    c.classList.remove('active');
+  });
+}
+
+for (const [elId, outId, key] of faceSliderMap) {
+  const input = $<HTMLInputElement>(elId);
+  const out = $<HTMLOutputElement>(outId);
+  input.addEventListener('input', () => {
+    const v = parseFloat(input.value);
+    faceParams[key] = v;
+    out.textContent = v.toFixed(2);
+    if (!faceParams.lockFace) {
+      faceParams.lockFace = true;
+      syncFaceTogglesUI();
+    }
+    clearActiveEmotionChips();
+    app.setFaceParams(faceParams);
+  });
+}
+
+faceLockToggle.addEventListener('change', () => {
+  faceParams.lockFace = faceLockToggle.checked;
+  syncFaceTogglesUI();
+  app.setFaceParams(faceParams);
+});
+
+faceAutoBlinkToggle.addEventListener('change', () => {
+  faceParams.autoBlink = faceAutoBlinkToggle.checked;
+  if (faceParams.autoBlink && !faceParams.lockFace) {
+    faceParams.lockFace = true;
+  }
+  syncFaceTogglesUI();
+  app.setFaceParams(faceParams);
+});
+
+document.querySelectorAll<HTMLButtonElement>('#emotion-presets .chip').forEach((chip) => {
+  chip.addEventListener('click', () => {
+    const id = chip.dataset.emotion as EmotionPresetId | undefined;
+    if (!id || !EMOTION_PRESETS[id]) return;
+    Object.assign(faceParams, EMOTION_PRESETS[id]);
+    faceParams.lockFace = id !== 'neutral';
+    syncFaceUI();
+    document.querySelectorAll<HTMLButtonElement>('#emotion-presets .chip').forEach((c) => {
+      c.classList.toggle('active', c === chip);
+    });
+    app.setFaceParams(faceParams);
+  });
+});
+
+$('face-reset').addEventListener('click', () => {
+  Object.assign(faceParams, DEFAULT_FACE_PARAMS);
+  syncFaceUI();
+  document.querySelectorAll<HTMLButtonElement>('#emotion-presets .chip').forEach((c) => {
+    c.classList.toggle('active', c.dataset.emotion === 'neutral');
+  });
+  app.setFaceParams(faceParams);
+});
 
 /* -------------------------------------------------------------------------- */
 /*  Keyboard shortcuts                                                        */

@@ -479,6 +479,23 @@ input[type="range"]::-moz-range-thumb {
   margin-bottom: 7px;
 }
 
+.preset-chips.tight {
+  gap: 4px;
+  margin-bottom: 9px;
+}
+
+.rig-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+.rig-mode-note {
+  font-family: var(--mono);
+  margin: -2px 0 8px;
+  color: var(--muted);
+}
+
 .chip {
   appearance: none;
   padding: 4px 9px;

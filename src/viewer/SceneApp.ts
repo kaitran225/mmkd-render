@@ -18,6 +18,14 @@ import {
   type RenderParams,
 } from './materials';
 import { buildCuteAnimations } from './animations';
+import {
+  DEFAULT_FACE_PARAMS,
+  DEFAULT_POSE_PARAMS,
+  RigController,
+  type FaceParams,
+  type PoseParams,
+  type RigInfo,
+} from './rigController';
 
 export interface ModelStats {
   name: string;
@@ -41,6 +49,7 @@ export interface SceneCallbacks {
   onStats?: (stats: ModelStats | null) => void;
   onClips?: (clips: ClipInfo[]) => void;
   onFrame?: (time: number, duration: number, playing: boolean) => void;
+  onRigInfo?: (info: RigInfo | null) => void;
 }
 
 // 1x1 transparent PNG, used to short-circuit texture loads inside FBX files
@@ -396,6 +405,9 @@ export class SceneApp {
   private selectedClip = 0;
   private playing = false;
   private speed = 1;
+  private rigController: RigController | null = null;
+  private poseParams: PoseParams = { ...DEFAULT_POSE_PARAMS };
+  private faceParams: FaceParams = { ...DEFAULT_FACE_PARAMS };
 
   private params: RenderParams = { ...DEFAULT_RENDER_PARAMS };
   private lightWorld = new THREE.Vector3(-0.4, 0.5, 0.7).normalize();
@@ -555,8 +567,17 @@ export class SceneApp {
       this.selectedClip = 0;
       this.playing = false;
       this.activeAction = null;
+
+      // live post-mixer pose + facial expression controller
+      this.rigController = new RigController(def.id, object);
+      this.rigController.setPoseParams(this.poseParams);
+      this.rigController.setFaceParams(this.faceParams);
+      this.callbacks.onRigInfo?.(this.rigController.getInfo());
+
       if (this.clips.length) {
         this.selectClip(0, override ? !!override.autoplay : true);
+      } else {
+        this.rigController.applyImmediate();
       }
       this.callbacks.onClips?.(this.clips.map((c) => ({ name: c.name, duration: c.duration })));
       this.callbacks.onStats?.(stats);
@@ -664,6 +685,7 @@ export class SceneApp {
 
   selectClip(index: number, play = true): void {
     if (!this.mixer || !this.clips[index]) return;
+    this.rigController?.beginUpdate();
     this.selectedClip = index;
     const prev = this.activeAction;
     const next = this.mixer.clipAction(this.clips[index]);
@@ -678,6 +700,8 @@ export class SceneApp {
     next.paused = !play;
     this.activeAction = next;
     this.playing = play;
+    this.mixer.update(0);
+    this.rigController?.endUpdate(0);
   }
 
   setPlaying(play: boolean): void {
@@ -687,23 +711,48 @@ export class SceneApp {
 
   stopAnimation(): void {
     this.playing = false;
+    this.rigController?.beginUpdate();
     if (this.activeAction) {
       this.activeAction.stop();
       this.activeAction.time = 0;
       this.activeAction.paused = true;
       this.activeAction.play();
+      if (this.mixer) this.mixer.update(0);
     }
+    this.rigController?.endUpdate(0);
   }
 
   scrubTo(t: number): void {
     if (this.activeAction) {
+      this.rigController?.beginUpdate();
       this.activeAction.time = t;
       if (this.mixer) this.mixer.update(0);
+      this.rigController?.endUpdate(0);
     }
   }
 
   setSpeed(s: number): void {
     this.speed = s;
+  }
+
+  setPoseParams(p: PoseParams): void {
+    this.poseParams = { ...p };
+    if (this.rigController) {
+      this.rigController.setPoseParams(this.poseParams);
+      this.rigController.applyImmediate();
+    }
+  }
+
+  setFaceParams(f: FaceParams): void {
+    this.faceParams = { ...f };
+    if (this.rigController) {
+      this.rigController.setFaceParams(this.faceParams);
+      this.rigController.applyImmediate();
+    }
+  }
+
+  getRigInfo(): RigInfo | null {
+    return this.rigController?.getInfo() ?? null;
   }
 
   get clipDuration(): number {
@@ -963,6 +1012,11 @@ export class SceneApp {
   }
 
   private clearModel(): void {
+    if (this.rigController) {
+      this.rigController.dispose();
+      this.rigController = null;
+      this.callbacks.onRigInfo?.(null);
+    }
     if (this.mixer) {
       this.mixer.stopAllAction();
       this.mixer = null;
@@ -1017,7 +1071,13 @@ export class SceneApp {
     this.renderer.getDrawingBufferSize(_bufSize);
     for (const m of this.outlineMats) m.uniforms.uResolution.value.copy(_bufSize);
 
-    if (this.mixer && this.playing) {
+    if (this.rigController) {
+      this.rigController.beginUpdate();
+      if (this.mixer && this.playing) {
+        this.mixer.update(dt * this.speed);
+      }
+      this.rigController.endUpdate(dt);
+    } else if (this.mixer && this.playing) {
       this.mixer.update(dt * this.speed);
     }
 
