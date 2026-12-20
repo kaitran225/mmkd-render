@@ -1,7 +1,14 @@
 import './style.css';
 import { SceneApp } from './viewer/SceneApp';
 import { MODELS, type ModelDef } from './viewer/models';
-import { DEFAULT_RENDER_PARAMS, type RenderParams } from './viewer/materials';
+import {
+  DEFAULT_RENDER_PARAMS,
+  LOOK_PRESETS,
+  type BackdropId,
+  type LookPresetId,
+  type RenderParams,
+  type TonemapMode,
+} from './viewer/materials';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -37,7 +44,9 @@ const app = new SceneApp(canvas, {
     const empty = $<HTMLDivElement>('anim-empty');
     const controls = $<HTMLDivElement>('anim-controls');
     const select = $<HTMLSelectElement>('clip-select');
+    const grid = $<HTMLDivElement>('anim-presets');
     select.innerHTML = '';
+    grid.innerHTML = '';
     if (!clips.length) {
       empty.classList.remove('hidden');
       controls.classList.add('hidden');
@@ -50,6 +59,19 @@ const app = new SceneApp(canvas, {
       opt.value = String(i);
       opt.textContent = `${c.name} (${c.duration.toFixed(2)}s)`;
       select.appendChild(opt);
+
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = `chip anim-chip${i === 0 ? ' active' : ''}`;
+      chip.dataset.index = String(i);
+      chip.textContent = c.name;
+      chip.title = `${c.name} (${c.duration.toFixed(2)}s)`;
+      chip.addEventListener('click', () => {
+        select.value = String(i);
+        app.selectClip(i, true);
+        syncActiveAnimChip(i);
+      });
+      grid.appendChild(chip);
     });
   },
   onFrame(time, duration, playing) {
@@ -149,17 +171,122 @@ function bindRange(
   update();
 }
 
-bindRange('exposure', 'exposure-out', (v) => (params.exposure = v));
-bindRange('key-az', 'key-az-out', (v) => (params.azimuth = v), (v) => `${Math.round(v)}°`);
-bindRange('key-el', 'key-el-out', (v) => (params.elevation = v), (v) => `${Math.round(v)}°`);
-bindRange('shadow-th', 'shadow-th-out', (v) => (params.shadowThreshold = v));
-bindRange('shadow-soft', 'shadow-soft-out', (v) => (params.shadowSoftness = v));
+function bindColor(id: string, outId: string, apply: (v: string) => void): void {
+  const input = $<HTMLInputElement>(id);
+  const out = $<HTMLOutputElement>(outId);
+  const update = () => {
+    const v = input.value.toLowerCase();
+    out.textContent = v;
+    apply(v);
+    app.applyParams(params);
+  };
+  input.addEventListener('input', update);
+  update();
+}
+
+const fmtEv = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
+const fmtDeg = (v: number) => `${Math.round(v)}°`;
+const fmtSoft = (v: number) => v.toFixed(3).replace(/0$/, '');
+
+bindRange('exposure-ev', 'exposure-ev-out', (v) => (params.exposureEv = v), fmtEv);
+bindRange('key-az', 'key-az-out', (v) => (params.azimuth = v), fmtDeg);
+bindRange('key-el', 'key-el-out', (v) => (params.elevation = v), fmtDeg);
+bindRange('shadow-str', 'shadow-str-out', (v) => (params.shadowStrength = v));
+bindRange('shadow-soft', 'shadow-soft-out', (v) => (params.shadowSoftness = v), fmtSoft);
+bindColor('shadow-color', 'shadow-color-out', (v) => (params.shadowColor = v));
+
+bindRange('lut-str', 'lut-str-out', (v) => (params.lutStrength = v));
+bindRange('ao-dark', 'ao-dark-out', (v) => (params.aoDarkStrength = v));
+bindRange('recv-shadow', 'recv-shadow-out', (v) => (params.recvShadowAmount = v));
 bindRange('spec', 'spec-out', (v) => (params.specular = v));
+bindRange('broad-spec', 'broad-spec-out', (v) => (params.broadSpec = v));
+bindRange('hair-aniso', 'hair-aniso-out', (v) => (params.hairAniso = v));
+bindRange('sss', 'sss-out', (v) => (params.sss = v));
 bindRange('rim', 'rim-out', (v) => (params.rim = v));
+bindRange('rim-area', 'rim-area-out', (v) => (params.rimArea = v));
+bindRange('env-str', 'env-str-out', (v) => (params.envStrength = v));
 bindRange('normal-str', 'normal-str-out', (v) => (params.normalStrength = v));
-bindRange('outline-px', 'outline-px-out2', (v) => (params.outlinePx = v), (v) => v.toFixed(1));
+
+bindRange('contrast', 'contrast-out', (v) => (params.contrast = v));
+bindRange('saturation', 'saturation-out', (v) => (params.saturation = v));
+bindRange('white-bal', 'white-bal-out', (v) => (params.whiteBalance = v));
+bindRange('bloom', 'bloom-out', (v) => (params.bloom = v));
+bindRange('bloom-th', 'bloom-th-out', (v) => (params.bloomThreshold = v));
+bindRange('sharpen', 'sharpen-out', (v) => (params.sharpen = v));
+
+bindRange('outline-px', 'outline-px-out2', (v) => {
+  params.outlinePx = v;
+  $('outline-px-out').textContent = v.toFixed(1);
+}, (v) => v.toFixed(1));
+bindColor('outline-color', 'outline-color-out', (v) => (params.outlineColor = v));
+bindRange('outline-floor', 'outline-floor-out', (v) => (params.outlineLightFloor = v));
 
 $('outline-px-out').textContent = params.outlinePx.toFixed(1);
+
+const backdropSelect = $<HTMLSelectElement>('backdrop-select');
+backdropSelect.addEventListener('change', () => {
+  params.backdrop = backdropSelect.value as BackdropId;
+  app.applyParams(params);
+});
+
+const tonemapSelect = $<HTMLSelectElement>('tonemap-select');
+tonemapSelect.addEventListener('change', () => {
+  params.tonemap = tonemapSelect.value as TonemapMode;
+  app.applyParams(params);
+});
+
+const sliderMap: Array<[string, string, keyof RenderParams, (v: number) => string]> = [
+  ['exposure-ev', 'exposure-ev-out', 'exposureEv', fmtEv],
+  ['key-az', 'key-az-out', 'azimuth', fmtDeg],
+  ['key-el', 'key-el-out', 'elevation', fmtDeg],
+  ['shadow-str', 'shadow-str-out', 'shadowStrength', (v) => v.toFixed(2)],
+  ['shadow-soft', 'shadow-soft-out', 'shadowSoftness', fmtSoft],
+  ['lut-str', 'lut-str-out', 'lutStrength', (v) => v.toFixed(2)],
+  ['ao-dark', 'ao-dark-out', 'aoDarkStrength', (v) => v.toFixed(2)],
+  ['recv-shadow', 'recv-shadow-out', 'recvShadowAmount', (v) => v.toFixed(2)],
+  ['spec', 'spec-out', 'specular', (v) => v.toFixed(2)],
+  ['broad-spec', 'broad-spec-out', 'broadSpec', (v) => v.toFixed(2)],
+  ['hair-aniso', 'hair-aniso-out', 'hairAniso', (v) => v.toFixed(2)],
+  ['sss', 'sss-out', 'sss', (v) => v.toFixed(2)],
+  ['rim', 'rim-out', 'rim', (v) => v.toFixed(2)],
+  ['rim-area', 'rim-area-out', 'rimArea', (v) => v.toFixed(2)],
+  ['env-str', 'env-str-out', 'envStrength', (v) => v.toFixed(2)],
+  ['normal-str', 'normal-str-out', 'normalStrength', (v) => v.toFixed(2)],
+  ['contrast', 'contrast-out', 'contrast', (v) => v.toFixed(2)],
+  ['saturation', 'saturation-out', 'saturation', (v) => v.toFixed(2)],
+  ['white-bal', 'white-bal-out', 'whiteBalance', (v) => v.toFixed(2)],
+  ['bloom', 'bloom-out', 'bloom', (v) => v.toFixed(2)],
+  ['bloom-th', 'bloom-th-out', 'bloomThreshold', (v) => v.toFixed(2)],
+  ['sharpen', 'sharpen-out', 'sharpen', (v) => v.toFixed(2)],
+  ['outline-px', 'outline-px-out2', 'outlinePx', (v) => v.toFixed(1)],
+  ['outline-floor', 'outline-floor-out', 'outlineLightFloor', (v) => v.toFixed(2)],
+];
+
+document.querySelectorAll<HTMLButtonElement>('#look-presets .chip').forEach((chip) => {
+  chip.addEventListener('click', () => {
+    const id = chip.dataset.look as LookPresetId | undefined;
+    if (!id || !LOOK_PRESETS[id]) return;
+    Object.assign(params, LOOK_PRESETS[id]);
+    for (const [elId, outId, key, fmt] of sliderMap) {
+      const val = params[key];
+      if (typeof val === 'number') {
+        $<HTMLInputElement>(elId).value = String(val);
+        $<HTMLOutputElement>(outId).textContent = fmt(val);
+      }
+    }
+    $<HTMLInputElement>('shadow-color').value = params.shadowColor;
+    $<HTMLOutputElement>('shadow-color-out').textContent = params.shadowColor;
+    $<HTMLInputElement>('outline-color').value = params.outlineColor;
+    $<HTMLOutputElement>('outline-color-out').textContent = params.outlineColor;
+    $('outline-px-out').textContent = params.outlinePx.toFixed(1);
+    backdropSelect.value = params.backdrop;
+    tonemapSelect.value = params.tonemap;
+    document.querySelectorAll<HTMLButtonElement>('#look-presets .chip').forEach((c) => {
+      c.classList.toggle('active', c === chip);
+    });
+    app.applyParams(params);
+  });
+});
 
 const weaponToggle = $<HTMLInputElement>('weapon-toggle');
 function setWeapons(on: boolean): void {
@@ -203,7 +330,16 @@ $('snapshot').addEventListener('click', () => {
 /* -------------------------------------------------------------------------- */
 
 const clipSelect = $<HTMLSelectElement>('clip-select');
-clipSelect.addEventListener('change', () => app.selectClip(parseInt(clipSelect.value, 10), true));
+function syncActiveAnimChip(index: number): void {
+  document.querySelectorAll<HTMLButtonElement>('#anim-presets .anim-chip').forEach((c) => {
+    c.classList.toggle('active', Number(c.dataset.index) === index);
+  });
+}
+clipSelect.addEventListener('change', () => {
+  const idx = parseInt(clipSelect.value, 10);
+  app.selectClip(idx, true);
+  syncActiveAnimChip(idx);
+});
 
 $('anim-play').addEventListener('click', () => {
   const playBtn = $('anim-play');
@@ -251,5 +387,5 @@ window.addEventListener('keydown', (e) => {
 /* -------------------------------------------------------------------------- */
 
 const urlModel = new URLSearchParams(location.search).get('model');
-const initial = MODELS.find((m) => m.id === urlModel) ?? MODELS.find((m) => m.id === 'ellen') ?? MODELS[0];
+const initial = MODELS.find((m) => m.id === urlModel) ?? MODELS.find((m) => m.id === 'kay') ?? MODELS[0];
 selectModel(initial);

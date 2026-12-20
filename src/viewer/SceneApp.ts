@@ -2,15 +2,22 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import type { ModelDef } from './models';
 import {
+  BACKDROPS,
   buildMaterial,
   EndfieldMaterial,
   OutlineMaterial,
   resolveRule,
   DEFAULT_RENDER_PARAMS,
+  tonemapModeToIndex,
   type RenderParams,
 } from './materials';
+import { buildCuteAnimations } from './animations';
 
 export interface ModelStats {
   name: string;
@@ -44,6 +51,313 @@ const BLANK_PNG =
 const TEXTURE_URL_RE = /\.(png|jpe?g|tga|dds|bmp|psd|gif|webp|tif?f)(\?.*)?$/i;
 const UV_DUPLICATE_RE = /_UV\d+$/i;
 
+// Pre-allocated frame math helpers (zero per-frame allocations)
+const _headFwd = new THREE.Vector3(0, 0, 1);
+const _headRight = new THREE.Vector3(1, 0, 0);
+const _headUp = new THREE.Vector3(0, 1, 0);
+const _bufSize = new THREE.Vector2();
+const _shadowTexel = new THREE.Vector2();
+const _tmpColor = new THREE.Color();
+const _upAxisY = new THREE.Vector3(0, 1, 0);
+const _upAxisZ = new THREE.Vector3(0, 0, 1);
+
+const isSoftwareGl = (() => {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return false;
+  }
+})();
+
+/* -------------------------------------------------------------------------- */
+/*  Studio Backdrop (full-screen background quad inside HDR pipeline)         */
+/* -------------------------------------------------------------------------- */
+
+const BACKDROP_VERT = /* glsl */ `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = vec4(position.xy, 0.9999, 1.0);
+}
+`;
+
+const BACKDROP_FRAG = /* glsl */ `
+uniform vec3 uTop;
+uniform vec3 uMid;
+uniform vec3 uBottom;
+uniform vec3 uGlow;
+uniform vec2 uLightScreen;
+uniform float uToneInline;
+varying vec2 vUv;
+
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+void main() {
+  float y = vUv.y;
+  vec3 col = y > 0.48
+    ? mix(uMid, uTop, smoothstep(0.48, 1.0, y))
+    : mix(uBottom, uMid, smoothstep(0.0, 0.48, y));
+
+  // Subtle architectural band/grid depth hint (very soft, out-of-focus concrete feel)
+  float band = smoothstep(0.18, 0.42, y) * (1.0 - smoothstep(0.55, 0.85, y));
+  float softDiag = sin((vUv.x * 2.2 + vUv.y * 1.4) * 3.14159) * 0.5 + 0.5;
+  col = mix(col, col * 1.08, band * softDiag * 0.35);
+
+  // Soft studio key glow behind character
+  vec2 d = vUv - uLightScreen;
+  float glow = exp(-dot(d, d) * 4.2);
+  col += uGlow * glow * 0.36;
+
+  // Fine subtle radial center lift
+  float center = 1.0 - smoothstep(0.15, 0.95, length((vUv - vec2(0.5, 0.52)) * vec2(1.0, 1.15)));
+  col *= 0.84 + 0.24 * center;
+
+  // Tiny anti-banding dither
+  col += (hash21(gl_FragCoord.xy) - 0.5) * 0.004;
+
+  if (uToneInline > 0.5) {
+    col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
+  }
+
+  gl_FragColor = vec4(col, 1.0);
+}
+`;
+
+/* -------------------------------------------------------------------------- */
+/*  Endfield MME Post-Processing Pass (ported from endfield_post.fxsub)       */
+/* -------------------------------------------------------------------------- */
+
+const ENDFIELD_POST_SHADER = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uResolution: { value: new THREE.Vector2(1, 1) },
+    uTonemapMode: { value: 0 },
+    uExposureEv: { value: DEFAULT_RENDER_PARAMS.exposureEv },
+    uContrast: { value: DEFAULT_RENDER_PARAMS.contrast },
+    uSaturation: { value: DEFAULT_RENDER_PARAMS.saturation },
+    uWhiteBalance: { value: DEFAULT_RENDER_PARAMS.whiteBalance },
+    uSharpen: { value: DEFAULT_RENDER_PARAMS.sharpen },
+    uVigStrength: { value: 0.34 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform vec2 uResolution;
+    uniform float uTonemapMode;
+    uniform float uExposureEv;
+    uniform float uContrast;
+    uniform float uSaturation;
+    uniform float uWhiteBalance;
+    uniform float uSharpen;
+    uniform float uVigStrength;
+    varying vec2 vUv;
+
+    float efLum(vec3 c) {
+      return dot(c, vec3(0.2126, 0.7152, 0.0722));
+    }
+
+    vec3 linearToSRGB(vec3 c) {
+      c = max(c, vec3(0.0));
+      vec3 lo = c * 12.92;
+      vec3 hi = 1.055 * pow(max(c, vec3(1.0e-6)), vec3(1.0 / 2.4)) - 0.055;
+      return mix(lo, hi, step(vec3(0.0031308), c));
+    }
+
+    // Port of endfield_post.fxsub::EfPostApplyWhiteBalance
+    float efStdIlluminantY(float x) {
+      return 2.87 * x - 3.0 * x * x - 0.27509507;
+    }
+
+    vec3 efCieXyToLms(float x, float y) {
+      float safeY = max(y, 1.0e-4);
+      float X = x / safeY;
+      float Y = 1.0;
+      float Z = (1.0 - x - y) / safeY;
+      return vec3(
+        0.7328 * X + 0.4296 * Y - 0.1624 * Z,
+        -0.7036 * X + 1.6975 * Y + 0.0061 * Z,
+        0.0030 * X + 0.0136 * Y + 0.9834 * Z
+      );
+    }
+
+    vec3 efApplyWhiteBalance(vec3 color, float temp) {
+      float t = temp * (10.0 / 6.0);
+      float x = 0.31271 - t * (t < 0.0 ? 0.10 : 0.05);
+      float y = efStdIlluminantY(x);
+      vec3 targetWhite = efCieXyToLms(x, y);
+      vec3 balance = vec3(0.949237, 1.03542, 1.08728) / max(targetWhite, vec3(1.0e-4));
+      const mat3 rgbToLms = mat3(
+        0.390405, 0.070842, 0.023109,
+        0.549941, 0.963172, 0.128021,
+        0.008926, 0.001358, 0.936245
+      );
+      const mat3 lmsToRgb = mat3(
+        2.85847, -0.210182, -0.041812,
+        -1.62879, 1.15820, -0.118169,
+        -0.024891, 0.000324, 1.06867
+      );
+      return max(lmsToRgb * ((rgbToLms * max(color, vec3(0.0))) * balance), vec3(0.0));
+    }
+
+    // Port of endfield_post.fxsub::EfPostApplyCommonGrade
+    vec3 efApplyCommonGrade(vec3 color) {
+      color = max(color, vec3(0.0)) * exp2(uExposureEv);
+      color = efApplyWhiteBalance(color, uWhiteBalance * 0.25);
+      float logPivot = log2(0.18);
+      vec3 logCol = log2(max(color, vec3(1.0e-5)));
+      color = exp2((logCol - logPivot) * uContrast + logPivot);
+      float lum = efLum(color);
+      return max(mix(vec3(lum), color, uSaturation), vec3(0.0));
+    }
+
+    // Port of endfield_post.fxsub::EfPostAgxTonemap
+    vec3 efAgxSigmoid(vec3 x) {
+      vec3 x2 = x * x;
+      vec3 x4 = x2 * x2;
+      return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+    }
+
+    vec3 efAgxTonemap(vec3 color) {
+      // Column-major GLSL matrices matching endfield_post.fxsub::EfPostAgxTonemap
+      const mat3 inset = mat3(
+        0.842479, 0.042328, 0.042376,
+        0.078434, 0.878469, 0.078434,
+        0.079224, 0.079166, 0.879143
+      );
+      const mat3 outset = mat3(
+        1.196879, -0.052897, -0.052972,
+        -0.098021, 1.151903, -0.098043,
+        -0.099030, -0.098961, 1.151074
+      );
+      vec3 enc = inset * max(color, vec3(0.0));
+      enc = (log2(max(enc, vec3(1.0e-10))) + 12.47393) / 16.5;
+      enc = efAgxSigmoid(clamp(enc, 0.0, 1.0));
+      float l = efLum(enc);
+      enc = mix(vec3(l), enc, 1.12);
+      enc = pow(max(enc, vec3(1.0e-5)), vec3(1.08));
+      // AgX sigmoid outputs gamma-2.2 encoded display values -> decode to linear before sRGB encode
+      return pow(clamp(outset * enc, 0.0, 1.0), vec3(2.2));
+    }
+
+    // Port of endfield_post.fxsub::EfPostGtTonemap
+    vec3 efGtTonemap(vec3 color) {
+      const float maxD = 1.0;
+      const float linStart = 0.22;
+      const float contrast = 1.05;
+      const float linLen = 0.40;
+      const float blackT = 1.33;
+      float shLen = ((maxD - linStart) * linLen) / contrast;
+      float shStart = linStart + shLen;
+      float shLinEnd = linStart + contrast * shLen;
+      float shScale = (contrast * maxD) / max(maxD - shLinEnd, 1.0e-5);
+      float shExp = -shScale / maxD;
+      vec3 x = max(color, vec3(0.0));
+      vec3 wToe = 1.0 - smoothstep(0.0, linStart, x);
+      vec3 wSh = step(shStart, x);
+      vec3 wLin = 1.0 - wToe - wSh;
+      vec3 toe = linStart * pow(max(x / linStart, vec3(0.0)), vec3(blackT));
+      vec3 lin = linStart + contrast * (x - linStart);
+      vec3 sh = maxD - (maxD - shLinEnd) * exp(shExp * (x - shStart));
+      return clamp(toe * wToe + lin * wLin + sh * wSh, 0.0, 1.0);
+    }
+
+    // Port of endfield_post.fxsub::EfPostNeutralTonemap
+    vec3 efNeutralTonemap(vec3 color) {
+      float minC = min(color.r, min(color.g, color.b));
+      float off = minC < 0.08 ? minC - 6.25 * minC * minC : 0.04;
+      color = max(color - off, vec3(0.0));
+      float peak = max(color.r, max(color.g, color.b));
+      const float compStart = 0.76;
+      if (peak < compStart) return clamp(color, 0.0, 1.0);
+      float dist = 1.0 - compStart;
+      float newPeak = 1.0 - dist * dist / max(peak + dist - compStart, 1.0e-5);
+      color *= newPeak / max(peak, 1.0e-5);
+      float desatW = 1.0 - 1.0 / (0.15 * max(peak - newPeak, 0.0) + 1.0);
+      return clamp(mix(color, vec3(newPeak), desatW), 0.0, 1.0);
+    }
+
+    // Port of endfield_post.fxsub::EfPostAcesTonemap
+    vec3 efAcesTonemap(vec3 color) {
+      color = max(color, vec3(0.0));
+      vec3 num = color * (2.51 * color + 0.03);
+      vec3 den = color * (2.43 * color + 0.59) + 0.14;
+      return clamp(num / max(den, vec3(1.0e-5)), 0.0, 1.0);
+    }
+
+    // Port of endfield_post.fxsub::EfPostLog2Tonemap
+    vec3 efLog2Tonemap(vec3 color) {
+      float peak = max(color.r, max(color.g, color.b));
+      float mapped = log2(1.0 + 3.0 * peak) / log2(4.0);
+      return clamp(color * (mapped / max(peak, 1.0e-5)), 0.0, 1.0);
+    }
+
+    vec3 efSelectTonemap(vec3 color) {
+      if (uTonemapMode < 0.5) return efAgxTonemap(color);
+      if (uTonemapMode < 1.5) return efGtTonemap(color);
+      if (uTonemapMode < 2.5) return efNeutralTonemap(color);
+      if (uTonemapMode < 3.5) return efAcesTonemap(color);
+      return efLog2Tonemap(color);
+    }
+
+    // Port of endfield_post.fxsub::EfPostInterleavedGradientNoise
+    float efIgn(vec2 px) {
+      return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
+    }
+
+    // Port of endfield_post.fxsub::EfPostApplyAdaptiveSharpen (luminance-adaptive, halo-free)
+    vec3 efAdaptiveSharpen(vec2 uv) {
+      vec2 texel = 1.0 / max(uResolution, vec2(1.0));
+      vec3 c = texture2D(tDiffuse, uv).rgb;
+      if (uSharpen <= 1.0e-4) return c;
+      vec3 n = texture2D(tDiffuse, uv + vec2(0.0, -texel.y)).rgb;
+      vec3 s = texture2D(tDiffuse, uv + vec2(0.0, texel.y)).rgb;
+      vec3 w = texture2D(tDiffuse, uv + vec2(-texel.x, 0.0)).rgb;
+      vec3 e = texture2D(tDiffuse, uv + vec2(texel.x, 0.0)).rgb;
+      vec3 lo = min(c, min(min(n, s), min(w, e)));
+      vec3 hi = max(c, max(max(n, s), max(w, e)));
+      vec3 rng = max(hi - lo, vec3(1.0e-5));
+      float localC = efLum(rng);
+      float adapt = 1.0 / (1.0 + localC * 4.0);
+      vec3 avg = (n + s + w + e) * 0.25;
+      vec3 sharp = c + (c - avg) * uSharpen * adapt;
+      vec3 over = rng * (0.08 * uSharpen);
+      return clamp(sharp, lo - over, hi + over);
+    }
+
+    void main() {
+      vec3 hdr = max(efAdaptiveSharpen(vUv), vec3(0.0));
+      hdr = efApplyCommonGrade(hdr);
+      vec3 col = efSelectTonemap(hdr);
+
+      // Gentle radial vignette matched to backdrop palette
+      vec2 centered = vUv - 0.5;
+      float r2 = dot(centered, centered);
+      col *= 1.0 - smoothstep(0.22, 0.94, r2 * 2.15) * uVigStrength;
+
+      // sRGB encode + IGN anti-banding dither (endfield_post.fxsub)
+      vec3 outSrgb = linearToSRGB(clamp(col, 0.0, 1.0));
+      float dither = (efIgn(floor(vUv * max(uResolution, vec2(1.0)))) - 0.5) / 255.0;
+      gl_FragColor = vec4(clamp(outSrgb + dither, 0.0, 1.0), 1.0);
+    }
+  `,
+};
+
 export class SceneApp {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
@@ -51,6 +365,14 @@ export class SceneApp {
   private controls: OrbitControls;
   private canvas: HTMLCanvasElement;
   private callbacks: SceneCallbacks;
+
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private gradePass: ShaderPass | null = null;
+  private useComposer = false;
+
+  private backdropMesh: THREE.Mesh;
+  private backdropMat: THREE.ShaderMaterial;
 
   private root: THREE.Group | null = null;
   private outlineMats: OutlineMaterial[] = [];
@@ -68,7 +390,6 @@ export class SceneApp {
   private shadowCenter = new THREE.Vector3(0, 0.8, 0);
   private shadowRadius = 1.2;
   private shadowMatrix = new THREE.Matrix4();
-  private fillWorld = new THREE.Vector3(0.6, 0.15, 0.55).normalize();
   private mixer: THREE.AnimationMixer | null = null;
   private clips: THREE.AnimationClip[] = [];
   private activeAction: THREE.AnimationAction | null = null;
@@ -77,7 +398,7 @@ export class SceneApp {
   private speed = 1;
 
   private params: RenderParams = { ...DEFAULT_RENDER_PARAMS };
-  private lightWorld = new THREE.Vector3(0.4, 0.6, 0.7).normalize();
+  private lightWorld = new THREE.Vector3(-0.4, 0.5, 0.7).normalize();
   private loadToken = 0;
   private clock = new THREE.Clock();
   private disposed = false;
@@ -88,18 +409,40 @@ export class SceneApp {
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
-      alpha: true,
+      antialias: !isSoftwareGl,
+      alpha: false,
       powerPreference: 'high-performance',
       preserveDrawingBuffer: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.1;
-    this.renderer.setClearColor(0x000000, 0);
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.setClearColor(0x0b0e14, 1);
 
-    this.shadowSize = Math.min(2048, this.renderer.capabilities.maxTextureSize || 2048);
+    // Fullscreen HDR studio backdrop quad
+    const initPal = BACKDROPS[this.params.backdrop];
+    this.backdropMat = new THREE.ShaderMaterial({
+      vertexShader: BACKDROP_VERT,
+      fragmentShader: BACKDROP_FRAG,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+      uniforms: {
+        uTop: { value: new THREE.Color(initPal.top) },
+        uMid: { value: new THREE.Color(initPal.mid) },
+        uBottom: { value: new THREE.Color(initPal.bottom) },
+        uGlow: { value: new THREE.Color(initPal.glow) },
+        uLightScreen: { value: new THREE.Vector2(0.32, 0.68) },
+        uToneInline: { value: 0.0 },
+      },
+    });
+    this.backdropMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.backdropMat);
+    this.backdropMesh.name = '__backdrop';
+    this.backdropMesh.frustumCulled = false;
+    this.backdropMesh.renderOrder = -100;
+    this.scene.add(this.backdropMesh);
+
+    this.shadowSize = isSoftwareGl ? 1024 : Math.min(2048, this.renderer.capabilities.maxTextureSize || 2048);
     this.shadowTarget = new THREE.WebGLRenderTarget(this.shadowSize, this.shadowSize, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
@@ -117,18 +460,59 @@ export class SceneApp {
     this.camera.position.set(0, 1.2, 4);
 
     this.controls = new OrbitControls(this.camera, canvas);
-    this.controls.enableDamping = true;
+    this.controls.enableDamping = !isSoftwareGl;
     this.controls.dampingFactor = 0.075;
     this.controls.rotateSpeed = 0.8;
     this.controls.zoomSpeed = 0.9;
     this.controls.panSpeed = 0.7;
     this.controls.screenSpacePanning = true;
 
+    // GPU HDR EffectComposer pipeline (skipped on software WebGL for smooth pacing)
+    if (!isSoftwareGl) {
+      this.setupComposer();
+    }
+
     this.resize();
     const ro = new ResizeObserver(() => this.resize());
     ro.observe(canvas.parentElement ?? canvas);
 
+    this.applyParams(this.params);
     this.loop();
+  }
+
+  private setupComposer(): void {
+    const parent = this.canvas.parentElement;
+    const w = Math.max(1, parent?.clientWidth ?? window.innerWidth);
+    const h = Math.max(1, parent?.clientHeight ?? window.innerHeight);
+    const pr = this.renderer.getPixelRatio();
+    const rt = new THREE.WebGLRenderTarget(Math.round(w * pr), Math.round(h * pr), {
+      type: THREE.HalfFloatType,
+      samples: 4,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    const composer = new EffectComposer(this.renderer, rt);
+    composer.setPixelRatio(pr);
+    composer.setSize(w, h);
+
+    composer.addPass(new RenderPass(this.scene, this.camera));
+
+    const bloom = new UnrealBloomPass(
+      new THREE.Vector2(Math.max(1, Math.round(w / 2)), Math.max(1, Math.round(h / 2))),
+      this.params.bloom,
+      0.34,
+      this.params.bloomThreshold,
+    );
+    composer.addPass(bloom);
+
+    const grade = new ShaderPass(ENDFIELD_POST_SHADER);
+    grade.uniforms.uResolution.value.set(w * pr, h * pr);
+    composer.addPass(grade);
+
+    this.composer = composer;
+    this.bloomPass = bloom;
+    this.gradePass = grade;
+    this.useComposer = true;
   }
 
   /* ---------------------------------------------------------------------- */
@@ -164,19 +548,19 @@ export class SceneApp {
       const stats = this.computeStats(def, object, animations.length, performance.now() - t0);
       this.frameModel(group);
 
-      // animation rig (clips baked into the file, if any)
+      // animation rig (embedded clips + 20 cute procedural preset clips)
       this.mixer = new THREE.AnimationMixer(object);
-      this.clips = animations;
+      const presetClips = override ? [] : buildCuteAnimations(def.id, object);
+      this.clips = [...animations, ...presetClips];
       this.selectedClip = 0;
       this.playing = false;
       this.activeAction = null;
       if (this.clips.length) {
-        this.selectClip(0, !!override?.autoplay);
+        this.selectClip(0, override ? !!override.autoplay : true);
       }
       this.callbacks.onClips?.(this.clips.map((c) => ({ name: c.name, duration: c.duration })));
       this.callbacks.onStats?.(stats);
 
-      // push current params to fresh materials
       this.applyParams(this.params);
       if (token === this.loadToken) this.callbacks.onLoading?.(false);
     } catch (err) {
@@ -190,9 +574,10 @@ export class SceneApp {
 
   applyParams(params: RenderParams): void {
     this.params = { ...params };
-    for (const m of this.materials) m.applyParams(this.params);
+    const toneInline = !this.useComposer;
+    for (const m of this.materials) m.applyParams(this.params, toneInline);
     for (const o of this.outlineMats) {
-      o.uniforms.uOutlinePx.value = this.params.outlineEnabled ? this.params.outlinePx : 0;
+      o.applyParams(this.params, toneInline);
     }
     for (const w of this.weaponMeshes) w.visible = this.params.showWeapons;
     for (const oc of this.outlineMeshes) {
@@ -202,10 +587,33 @@ export class SceneApp {
     const az = THREE.MathUtils.degToRad(this.params.azimuth);
     const el = THREE.MathUtils.degToRad(this.params.elevation);
     this.lightWorld.set(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)).normalize();
-    // fill light roughly opposite the key, slightly to the side
-    const faz = az + Math.PI * 0.78;
-    const fel = THREE.MathUtils.degToRad(12);
-    this.fillWorld.set(Math.cos(fel) * Math.sin(faz), Math.sin(fel), Math.cos(fel) * Math.cos(faz)).normalize();
+
+    // Sync backdrop palette & Endfield post-processing uniforms
+    const pal = BACKDROPS[this.params.backdrop];
+    this.backdropMat.uniforms.uTop.value.set(pal.top);
+    this.backdropMat.uniforms.uMid.value.set(pal.mid);
+    this.backdropMat.uniforms.uBottom.value.set(pal.bottom);
+    this.backdropMat.uniforms.uGlow.value.set(pal.glow);
+    const lx = 0.5 + Math.sin(az) * 0.28;
+    const ly = 0.52 + Math.sin(el) * 0.24;
+    this.backdropMat.uniforms.uLightScreen.value.set(lx, ly);
+    this.backdropMat.uniforms.uToneInline.value = toneInline ? 1.0 : 0.0;
+
+    if (this.bloomPass) {
+      this.bloomPass.strength = this.params.bloom;
+      this.bloomPass.threshold = this.params.bloomThreshold;
+      this.bloomPass.enabled = this.params.bloom > 0.005;
+    }
+    if (this.gradePass) {
+      const gu = this.gradePass.uniforms;
+      gu.uTonemapMode.value = tonemapModeToIndex(this.params.tonemap);
+      gu.uExposureEv.value = this.params.exposureEv;
+      gu.uContrast.value = this.params.contrast;
+      gu.uSaturation.value = this.params.saturation;
+      gu.uWhiteBalance.value = this.params.whiteBalance;
+      gu.uSharpen.value = this.params.sharpen;
+      gu.uVigStrength.value = pal.vigStrength;
+    }
   }
 
   resetView(): void {
@@ -214,11 +622,14 @@ export class SceneApp {
   }
 
   snapshot(): string {
-    this.renderer.render(this.scene, this.camera);
+    if (this.useComposer && this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
     return this.canvas.toDataURL('image/png');
   }
 
-  /** Bounding box of the visible character (weapons excluded when a body exists). */
   computeBox(): THREE.Box3 | null {
     if (!this.root) return null;
     return this.computeFitBox(this.root);
@@ -254,12 +665,19 @@ export class SceneApp {
   selectClip(index: number, play = true): void {
     if (!this.mixer || !this.clips[index]) return;
     this.selectedClip = index;
-    this.activeAction?.fadeOut(0.15);
-    this.activeAction = this.mixer.clipAction(this.clips[index]);
-    this.activeAction.reset().fadeIn(0.15).play();
-    this.activeAction.paused = !play;
+    const prev = this.activeAction;
+    const next = this.mixer.clipAction(this.clips[index]);
+    next.setLoop(THREE.LoopRepeat, Infinity);
+    next.reset().setEffectiveTimeScale(1).setEffectiveWeight(1);
+    if (prev && prev !== next) {
+      next.crossFadeFrom(prev, 0.2, false);
+    } else {
+      next.setEffectiveWeight(1);
+    }
+    next.play();
+    next.paused = !play;
+    this.activeAction = next;
     this.playing = play;
-    this.activeAction.time = 0;
   }
 
   setPlaying(play: boolean): void {
@@ -300,19 +718,33 @@ export class SceneApp {
     def: ModelDef,
     sourceOverride?: string,
   ): Promise<{ object: THREE.Object3D; animations: THREE.AnimationClip[]; isGltf: boolean }> {
-    const source = sourceOverride ?? def.source;
-    if (sourceOverride || def.format === 'glb') {
-      const loader = new GLTFLoader();
-      const gltf = await loader.loadAsync(source);
-      return { object: gltf.scene, animations: gltf.animations ?? [], isGltf: true };
-    }
+    const candidates = sourceOverride
+      ? [sourceOverride]
+      : def.fallbackSource
+        ? [def.source, def.fallbackSource]
+        : [def.source];
+    const isGltf = !!sourceOverride || def.format === 'glb';
 
-    const manager = new THREE.LoadingManager();
-    manager.setURLModifier((url) => (TEXTURE_URL_RE.test(url) ? BLANK_PNG : url));
-    const loader = new FBXLoader(manager);
-    const object = (await loader.loadAsync(source)) as THREE.Group;
-    const animations = (object as THREE.Group & { animations?: THREE.AnimationClip[] }).animations ?? [];
-    return { object, animations, isGltf: false };
+    let lastErr: unknown;
+    for (const source of candidates) {
+      try {
+        if (isGltf) {
+          const loader = new GLTFLoader();
+          const gltf = await loader.loadAsync(source);
+          return { object: gltf.scene, animations: gltf.animations ?? [], isGltf: true };
+        }
+
+        const manager = new THREE.LoadingManager();
+        manager.setURLModifier((url) => (TEXTURE_URL_RE.test(url) ? BLANK_PNG : url));
+        const loader = new FBXLoader(manager);
+        const object = (await loader.loadAsync(source)) as THREE.Group;
+        const animations = (object as THREE.Group & { animations?: THREE.AnimationClip[] }).animations ?? [];
+        return { object, animations, isGltf: false };
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
   }
 
   private async setupMeshes(def: ModelDef, object: THREE.Object3D, isGltf: boolean, texFlipY: boolean): Promise<void> {
@@ -321,10 +753,15 @@ export class SceneApp {
     const outlineMatsByKey = new Map<string, OutlineMaterial>();
     const outlineGroup: THREE.Mesh[] = [];
 
-    const getOutlineMat = (key: string) => {
+    const getOutlineMat = (mat: EndfieldMaterial) => {
+      const key = `${mat.rule.preset}|${mat.diffuseTexture.uuid}`;
       let m = outlineMatsByKey.get(key);
       if (!m) {
-        m = new OutlineMaterial();
+        m = new OutlineMaterial(
+          mat.diffuseTexture,
+          mat.rule.preset,
+          mat.preset.outlineScale,
+        );
         outlineMatsByKey.set(key, m);
       }
       return m;
@@ -334,7 +771,6 @@ export class SceneApp {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
 
-      // Duplicate meshes that only carry UV1/UV2/UV3 — the base mesh already renders fine.
       if (UV_DUPLICATE_RE.test(mesh.name)) {
         mesh.visible = false;
         return;
@@ -377,7 +813,6 @@ export class SceneApp {
 
     await Promise.all(tasks);
 
-    // Second pass: assign materials and clone outline shells.
     object.traverse((o) => {
       const mesh = o as THREE.Mesh & { __endfield?: EndfieldMaterial[] };
       if (!mesh.isMesh || !mesh.__endfield) return;
@@ -388,28 +823,22 @@ export class SceneApp {
       mesh.material = (Array.isArray(mesh.material) ? built : built[0]) as unknown as THREE.Material | THREE.Material[];
       mesh.frustumCulled = false;
 
-      // Weapons (umbrella, lance, …) are excluded from the render by default.
       const isWeapon = built.every((m) => m.rule.preset === 'weapon');
       mesh.userData.isWeapon = isWeapon;
       mesh.visible = isWeapon ? this.params.showWeapons : true;
       if (isWeapon) this.weaponMeshes.push(mesh);
 
       if (built.some((m) => m.rule.transparent)) {
-        // transparent shells (lace, alpha cloth) look wrong with an inverted hull
         mesh.userData.noOutline = true;
         this.transparentMeshes.push(mesh);
         return;
       }
 
-      // Smooth averaged normals for the outline shell: avoids cracks / spikes at
-      // UV seams where the base mesh has split vertices with hard normals.
       ensureOutlineNormals(mesh.geometry);
 
-      const outlineMat = getOutlineMat(built[0].rule.preset);
+      const outlineMat = getOutlineMat(built[0]);
       if (!this.outlineMats.includes(outlineMat)) this.outlineMats.push(outlineMat);
 
-      // Outline shell is a child with identity transform, so it inherits the
-      // base mesh transform (including any animation on the node itself).
       let outline: THREE.Mesh;
       const sm = mesh as THREE.SkinnedMesh;
       if (sm.isSkinnedMesh) {
@@ -484,13 +913,13 @@ export class SceneApp {
     const fitFov = THREE.MathUtils.degToRad(this.camera.fov);
     const distV = height / (2 * Math.tan(fitFov / 2));
     const distH = (Math.max(size.x, size.z) * 0.82) / (2 * Math.tan((fitFov * this.camera.aspect) / 2));
-    const dist = Math.max(distV, distH) * 1.3;
+    const dist = Math.max(distV, distH) * 1.28;
 
-    this.controls.minDistance = radius * 0.35;
+    this.controls.minDistance = radius * 0.28;
     this.controls.maxDistance = radius * 10;
     this.controls.target.copy(center);
 
-    const az = THREE.MathUtils.degToRad(18);
+    const az = THREE.MathUtils.degToRad(16);
     const el = THREE.MathUtils.degToRad(4);
     const dir = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
     this.camera.position.copy(center).addScaledVector(dir, dist);
@@ -499,7 +928,6 @@ export class SceneApp {
     this.camera.updateProjectionMatrix();
     this.controls.update();
 
-    // Shadow-map frustum follows the character
     this.shadowCenter.copy(center);
     this.shadowRadius = Math.max(radius * 1.18, 0.01);
     const sc = this.shadowCamera;
@@ -511,19 +939,18 @@ export class SceneApp {
     sc.far = this.shadowRadius * 8;
     sc.updateProjectionMatrix();
 
-    // Contact shadow under the feet
     if (this.ground) {
       this.scene.remove(this.ground);
       (this.ground.material as THREE.Material).dispose();
       (this.ground.geometry as THREE.BufferGeometry).dispose();
       this.ground = null;
     }
-    const shadowSize = Math.max(size.x, size.z) * 1.9;
+    const shadowSize = Math.max(size.x, size.z) * 1.95;
     const shadowTex = makeRadialShadowTexture();
     const groundMat = new THREE.MeshBasicMaterial({
       map: shadowTex,
       transparent: true,
-      opacity: 0.62,
+      opacity: 0.56,
       depthWrite: false,
       toneMapped: false,
     });
@@ -565,10 +992,21 @@ export class SceneApp {
     const parent = this.canvas.parentElement;
     const w = Math.max(1, parent?.clientWidth ?? window.innerWidth);
     const h = Math.max(1, parent?.clientHeight ?? window.innerHeight);
+    const pr = this.renderer.getPixelRatio();
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    for (const m of this.outlineMats) m.uniforms.uResolution.value.set(w, h);
+    if (this.composer) {
+      this.composer.setPixelRatio(pr);
+      this.composer.setSize(w, h);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.resolution.set(Math.max(1, Math.round(w / 2)), Math.max(1, Math.round(h / 2)));
+    }
+    if (this.gradePass) {
+      this.gradePass.uniforms.uResolution.value.set(w * pr, h * pr);
+    }
+    for (const m of this.outlineMats) m.uniforms.uResolution.value.set(w * pr, h * pr);
   }
 
   private loop = (): void => {
@@ -576,30 +1014,39 @@ export class SceneApp {
     requestAnimationFrame(this.loop);
     const dt = Math.min(this.clock.getDelta(), 0.05);
 
-    // resolution uniform may be new if resize happened before outline mats existed
-    const size = new THREE.Vector2();
-    this.renderer.getDrawingBufferSize(size);
-    for (const m of this.outlineMats) m.uniforms.uResolution.value.copy(size);
+    this.renderer.getDrawingBufferSize(_bufSize);
+    for (const m of this.outlineMats) m.uniforms.uResolution.value.copy(_bufSize);
 
     if (this.mixer && this.playing) {
       this.mixer.update(dt * this.speed);
     }
 
     this.controls.update();
-
-    // shadow depth pass first, then main pass with view-space light uniforms
     this.renderShadowPass();
 
-    const lightView = this.lightWorld.clone().transformDirection(this.camera.matrixWorldInverse);
-    const fillView = this.fillWorld.clone().transformDirection(this.camera.matrixWorldInverse);
-    const upView = new THREE.Vector3(0, 1, 0).transformDirection(this.camera.matrixWorldInverse);
+    // Derive head basis from root yaw (models face +Z in world space)
+    const yaw = this.root?.rotation.y ?? 0;
+    _headFwd.set(Math.sin(yaw), 0, Math.cos(yaw)).normalize();
+    _headRight.set(Math.cos(yaw), 0, -Math.sin(yaw)).normalize();
+    _headUp.set(0, 1, 0);
+
     for (const m of this.materials) {
-      m.uniforms.uLightDirView.value.copy(lightView);
-      m.uniforms.uFillDirView.value.copy(fillView);
-      m.uniforms.uUpView.value.copy(upView);
+      const u = m.uniforms;
+      u.uCameraPosWorld.value.copy(this.camera.position);
+      u.uLightDirWorld.value.copy(this.lightWorld);
+      u.uHeadFrontWorld.value.copy(_headFwd);
+      u.uHeadRightWorld.value.copy(_headRight);
+      u.uHeadUpWorld.value.copy(_headUp);
+    }
+    for (const o of this.outlineMats) {
+      o.uniforms.uLightDirWorld.value.copy(this.lightWorld);
     }
 
-    this.renderer.render(this.scene, this.camera);
+    if (this.useComposer && this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
 
     if (this.activeAction && this.mixer) {
       const dur = this.clips[this.selectedClip]?.duration ?? 0;
@@ -613,13 +1060,11 @@ export class SceneApp {
     this.root.updateMatrixWorld(true);
     const cam = this.shadowCamera;
     cam.position.copy(this.shadowCenter).addScaledVector(this.lightWorld, this.shadowRadius * 3.0);
-    const up = Math.abs(this.lightWorld.y) > 0.985 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
-    cam.up.copy(up);
+    cam.up.copy(Math.abs(this.lightWorld.y) > 0.985 ? _upAxisZ : _upAxisY);
     cam.lookAt(this.shadowCenter);
     cam.updateMatrixWorld();
     this.shadowMatrix.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
 
-    // temporarily hide non-casters (outline shells, transparent shells, ground)
     const hidden: Array<{ o: THREE.Object3D; v: boolean }> = [];
     const hide = (o: THREE.Object3D | null | undefined) => {
       if (o && o.visible) {
@@ -627,12 +1072,13 @@ export class SceneApp {
         o.visible = false;
       }
     };
+    hide(this.backdropMesh);
     for (const oc of this.outlineMeshes) hide(oc);
     for (const tm of this.transparentMeshes) hide(tm);
     hide(this.ground);
 
     const prevOverride = this.scene.overrideMaterial;
-    const prevColor = this.renderer.getClearColor(new THREE.Color());
+    const prevColor = this.renderer.getClearColor(_tmpColor);
     const prevAlpha = this.renderer.getClearAlpha();
     const prevTarget = this.renderer.getRenderTarget();
 
@@ -646,13 +1092,13 @@ export class SceneApp {
     this.scene.overrideMaterial = prevOverride;
     for (const h of hidden) h.o.visible = h.v;
 
-    const texel = new THREE.Vector2(1 / this.shadowSize, 1 / this.shadowSize);
-    const normalBias = this.shadowRadius * 0.012;
+    _shadowTexel.set(1 / this.shadowSize, 1 / this.shadowSize);
+    const normalBias = this.shadowRadius * 0.011;
     for (const m of this.materials) {
       const u = m.uniforms;
       u.uShadowMap.value = this.shadowTarget.texture;
       u.uShadowMatrix.value.copy(this.shadowMatrix);
-      u.uShadowTexel.value.copy(texel);
+      u.uShadowTexel.value.copy(_shadowTexel);
       u.uShadowNormalBias.value = normalBias;
     }
   }
@@ -660,6 +1106,7 @@ export class SceneApp {
   dispose(): void {
     this.disposed = true;
     this.clearModel();
+    this.composer?.dispose();
     this.renderer.dispose();
   }
 }
@@ -709,8 +1156,8 @@ function makeRadialShadowTexture(): THREE.CanvasTexture {
   const ctx = c.getContext('2d')!;
   const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
   g.addColorStop(0.0, 'rgba(0,0,0,0.85)');
-  g.addColorStop(0.35, 'rgba(0,0,0,0.55)');
-  g.addColorStop(0.7, 'rgba(0,0,0,0.16)');
+  g.addColorStop(0.35, 'rgba(0,0,0,0.52)');
+  g.addColorStop(0.7, 'rgba(0,0,0,0.14)');
   g.addColorStop(1.0, 'rgba(0,0,0,0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);

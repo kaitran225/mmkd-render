@@ -26,7 +26,7 @@
           <div class="brand-mark">M</div>
           <div class="brand-text">
             <h1>MMKD <span>Renderer</span></h1>
-            <p class="sub">Endfield shader · WebGL2</p>
+            <p class="sub">Endfield MME · WebGL2</p>
           </div>
           <button id="panel-close" class="panel-close" type="button" aria-label="Close controls">✕</button>
         </header>
@@ -42,66 +42,192 @@
         </section>
 
         <section class="group">
-          <div class="group-title"><span>02</span> Shading</div>
+          <div class="group-title"><span>02</span> Endfield MME</div>
+          <div class="preset-chips" id="look-presets" role="group" aria-label="Look presets">
+            <button class="chip active" type="button" data-look="endfield">Endfield</button>
+            <button class="chip" type="button" data-look="gt">GT Film</button>
+            <button class="chip" type="button" data-look="crisp">Crisp</button>
+            <button class="chip" type="button" data-look="dusk">Dusk</button>
+            <button class="chip" type="button" data-look="noir">Noir</button>
+          </div>
           <div class="row">
-            <label for="exposure">Exposure</label>
-            <input id="exposure" type="range" min="0.4" max="1.8" step="0.01" value="1.0" />
-            <output id="exposure-out">0.90</output>
+            <label for="backdrop-select">Backdrop</label>
+            <select id="backdrop-select" class="compact-select">
+              <option value="studio" selected>Dark Studio</option>
+              <option value="concrete">Concrete</option>
+              <option value="dusk">Dusk</option>
+              <option value="bright">Daylight</option>
+            </select>
+            <output></output>
+          </div>
+          <div class="row">
+            <label for="tonemap-select">Tonemap</label>
+            <select id="tonemap-select" class="compact-select">
+              <option value="agx" selected>AgX</option>
+              <option value="gt">GT (Gran Turismo)</option>
+              <option value="neutral">Neutral</option>
+              <option value="aces">ACES</option>
+              <option value="log2">Log2</option>
+            </select>
+            <output></output>
+          </div>
+          <div class="row">
+            <label for="exposure-ev">Exposure (EV)</label>
+            <input id="exposure-ev" type="range" min="-1.5" max="1.5" step="0.02" value="0.05" />
+            <output id="exposure-ev-out">+0.05</output>
           </div>
           <div class="row">
             <label for="key-az">Light azimuth</label>
-            <input id="key-az" type="range" min="-180" max="180" step="1" value="-42" />
-            <output id="key-az-out">-42°</output>
+            <input id="key-az" type="range" min="-180" max="180" step="1" value="-34" />
+            <output id="key-az-out">-34°</output>
           </div>
           <div class="row">
             <label for="key-el">Light elevation</label>
-            <input id="key-el" type="range" min="-20" max="85" step="1" value="30" />
-            <output id="key-el-out">30°</output>
+            <input id="key-el" type="range" min="-20" max="85" step="1" value="28" />
+            <output id="key-el-out">28°</output>
           </div>
           <div class="row">
-            <label for="shadow-th">Shadow threshold</label>
-            <input id="shadow-th" type="range" min="-0.4" max="0.8" step="0.01" value="0.12" />
-            <output id="shadow-th-out">0.14</output>
+            <label for="shadow-str">Shadow floor</label>
+            <input id="shadow-str" type="range" min="0.2" max="1" step="0.01" value="0.62" />
+            <output id="shadow-str-out">0.62</output>
           </div>
           <div class="row">
-            <label for="shadow-soft">Shadow softness</label>
-            <input id="shadow-soft" type="range" min="0.01" max="0.6" step="0.01" value="0.1" />
-            <output id="shadow-soft-out">0.10</output>
+            <label for="shadow-soft">Ramp softness</label>
+            <input id="shadow-soft" type="range" min="0.01" max="0.4" step="0.005" value="0.14" />
+            <output id="shadow-soft-out">0.14</output>
           </div>
-          <div class="row">
-            <label for="spec">Specular</label>
-            <input id="spec" type="range" min="0" max="2" step="0.01" value="0.65" />
-            <output id="spec-out">0.55</output>
+          <div class="row color-row">
+            <label for="shadow-color">Shadow tint</label>
+            <input id="shadow-color" type="color" value="#8f7d99" />
+            <output id="shadow-color-out">#8f7d99</output>
           </div>
-          <div class="row">
-            <label for="rim">Rim / matcap</label>
-            <input id="rim" type="range" min="0" max="2.5" step="0.01" value="0.9" />
-            <output id="rim-out">0.80</output>
-          </div>
-          <div class="row">
-            <label for="normal-str">Normal strength</label>
-            <input id="normal-str" type="range" min="0" max="2" step="0.01" value="1" />
-            <output id="normal-str-out">1.00</output>
-          </div>
-          <div class="row toggle-row">
-            <label for="outline-toggle">Outline</label>
-            <input id="outline-toggle" type="checkbox" checked />
-            <output><span id="outline-px-out">2.0</span> px</output>
-          </div>
-          <div class="row">
-            <label for="outline-px">Outline width</label>
-            <input id="outline-px" type="range" min="0" max="6" step="0.1" value="1.7" />
-            <output id="outline-px-out2">2.0</output>
-          </div>
+
+          <details class="adv-section" open>
+            <summary>Material &amp; BRDF</summary>
+            <div class="row">
+              <label for="lut-str">LUT chroma</label>
+              <input id="lut-str" type="range" min="0" max="1" step="0.01" value="0.52" />
+              <output id="lut-str-out">0.52</output>
+            </div>
+            <div class="row">
+              <label for="ao-dark">AO dark</label>
+              <input id="ao-dark" type="range" min="0" max="1" step="0.01" value="0.65" />
+              <output id="ao-dark-out">0.65</output>
+            </div>
+            <div class="row">
+              <label for="recv-shadow">Shadow recv</label>
+              <input id="recv-shadow" type="range" min="0" max="1" step="0.01" value="0.78" />
+              <output id="recv-shadow-out">0.78</output>
+            </div>
+            <div class="row">
+              <label for="spec">Direct GGX</label>
+              <input id="spec" type="range" min="0" max="2" step="0.01" value="0.65" />
+              <output id="spec-out">0.65</output>
+            </div>
+            <div class="row">
+              <label for="broad-spec">Broad / aniso</label>
+              <input id="broad-spec" type="range" min="0" max="2" step="0.01" value="0.55" />
+              <output id="broad-spec-out">0.55</output>
+            </div>
+            <div class="row">
+              <label for="hair-aniso">Hair aniso</label>
+              <input id="hair-aniso" type="range" min="0" max="2.2" step="0.01" value="0.85" />
+              <output id="hair-aniso-out">0.85</output>
+            </div>
+            <div class="row">
+              <label for="sss">Skin 3S tint</label>
+              <input id="sss" type="range" min="0" max="1.6" step="0.01" value="0.68" />
+              <output id="sss-out">0.68</output>
+            </div>
+            <div class="row">
+              <label for="rim">Fresnel rim</label>
+              <input id="rim" type="range" min="0" max="2" step="0.01" value="0.42" />
+              <output id="rim-out">0.42</output>
+            </div>
+            <div class="row">
+              <label for="rim-area">Rim area</label>
+              <input id="rim-area" type="range" min="0.1" max="0.9" step="0.01" value="0.42" />
+              <output id="rim-area-out">0.42</output>
+            </div>
+            <div class="row">
+              <label for="env-str">Env IBL</label>
+              <input id="env-str" type="range" min="0" max="1.8" step="0.01" value="0.58" />
+              <output id="env-str-out">0.58</output>
+            </div>
+            <div class="row">
+              <label for="normal-str">Normal str</label>
+              <input id="normal-str" type="range" min="0" max="2" step="0.01" value="1" />
+              <output id="normal-str-out">1.00</output>
+            </div>
+          </details>
+
+          <details class="adv-section">
+            <summary>Post-Processing</summary>
+            <div class="row">
+              <label for="contrast">Contrast</label>
+              <input id="contrast" type="range" min="0.7" max="1.5" step="0.01" value="1.08" />
+              <output id="contrast-out">1.08</output>
+            </div>
+            <div class="row">
+              <label for="saturation">Saturation</label>
+              <input id="saturation" type="range" min="0.5" max="1.6" step="0.01" value="1.12" />
+              <output id="saturation-out">1.12</output>
+            </div>
+            <div class="row">
+              <label for="white-bal">White balance</label>
+              <input id="white-bal" type="range" min="-1" max="1" step="0.02" value="0.02" />
+              <output id="white-bal-out">0.02</output>
+            </div>
+            <div class="row">
+              <label for="bloom">Bloom</label>
+              <input id="bloom" type="range" min="0" max="0.6" step="0.01" value="0.06" />
+              <output id="bloom-out">0.06</output>
+            </div>
+            <div class="row">
+              <label for="bloom-th">Bloom thresh</label>
+              <input id="bloom-th" type="range" min="0.6" max="2.5" step="0.05" value="1.35" />
+              <output id="bloom-th-out">1.35</output>
+            </div>
+            <div class="row">
+              <label for="sharpen">Sharpen</label>
+              <input id="sharpen" type="range" min="0" max="1" step="0.02" value="0.28" />
+              <output id="sharpen-out">0.28</output>
+            </div>
+          </details>
+
+          <details class="adv-section" open>
+            <summary>Outline (EfOutline)</summary>
+            <div class="row toggle-row">
+              <label for="outline-toggle">Outline</label>
+              <input id="outline-toggle" type="checkbox" checked />
+              <output><span id="outline-px-out">1.3</span> px</output>
+            </div>
+            <div class="row">
+              <label for="outline-px">Outline width</label>
+              <input id="outline-px" type="range" min="0" max="5" step="0.05" value="1.25" />
+              <output id="outline-px-out2">1.3</output>
+            </div>
+            <div class="row color-row">
+              <label for="outline-color">Outline tint</label>
+              <input id="outline-color" type="color" value="#1f161b" />
+              <output id="outline-color-out">#1f161b</output>
+            </div>
+            <div class="row">
+              <label for="outline-floor">Light floor</label>
+              <input id="outline-floor" type="range" min="0.2" max="1" step="0.01" value="0.68" />
+              <output id="outline-floor-out">0.68</output>
+            </div>
+          </details>
         </section>
 
         <section class="group">
           <div class="group-title"><span>03</span> Animation</div>
           <div id="anim-empty" class="hint">
-            No animation clip loaded yet. Clips are added as presets on request.
+            No animation clip available for this model.
           </div>
           <div id="anim-controls" class="anim-controls hidden">
-            <select id="clip-select"></select>
+            <select id="clip-select" aria-label="Select animation"></select>
+            <div id="anim-presets" class="anim-presets" role="group" aria-label="Cute animation presets"></div>
             <div class="anim-buttons">
               <button id="anim-play" class="btn small">Pause</button>
               <button id="anim-stop" class="btn small ghost">Stop</button>
