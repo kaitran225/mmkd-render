@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#07090d" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23d8ff3e'/%3E%3Ctext x='16' y='23' font-family='Arial' font-size='20' font-weight='800' text-anchor='middle' fill='%2310140a'%3EM%3C/text%3E%3C/svg%3E"
+    />
+    <title>MMKD Renderer — Endfield Shader WebGL</title>
+  </head>
+  <body>
+    <div id="app">
+      <aside id="panel" class="panel">
+        <header class="brand">
+          <div class="brand-mark">M</div>
+          <div class="brand-text">
+            <h1>MMKD <span>Renderer</span></h1>
+            <p class="sub">Endfield shader · WebGL2</p>
+          </div>
+          <button id="panel-close" class="panel-close" type="button" aria-label="Close controls">✕</button>
+        </header>
+
+        <section class="group">
+          <div class="group-title"><span>01</span> Model</div>
+          <div id="model-list" class="model-list"></div>
+          <div class="row toggle-row weapon-row">
+            <label for="weapon-toggle">Show weapons</label>
+            <input id="weapon-toggle" type="checkbox" />
+            <output>hidden</output>
+          </div>
+        </section>
+
+        <section class="group">
+          <div class="group-title"><span>02</span> Shading</div>
+          <div class="row">
+            <label for="exposure">Exposure</label>
+            <input id="exposure" type="range" min="0.4" max="1.8" step="0.01" value="1.0" />
+            <output id="exposure-out">0.90</output>
+          </div>
+          <div class="row">
+            <label for="key-az">Light azimuth</label>
+            <input id="key-az" type="range" min="-180" max="180" step="1" value="-42" />
+            <output id="key-az-out">-42°</output>
+          </div>
+          <div class="row">
+            <label for="key-el">Light elevation</label>
+            <input id="key-el" type="range" min="-20" max="85" step="1" value="30" />
+            <output id="key-el-out">30°</output>
+          </div>
+          <div class="row">
+            <label for="shadow-th">Shadow threshold</label>
+            <input id="shadow-th" type="range" min="-0.4" max="0.8" step="0.01" value="0.12" />
+            <output id="shadow-th-out">0.14</output>
+          </div>
+          <div class="row">
+            <label for="shadow-soft">Shadow softness</label>
+            <input id="shadow-soft" type="range" min="0.01" max="0.6" step="0.01" value="0.1" />
+            <output id="shadow-soft-out">0.10</output>
+          </div>
+          <div class="row">
+            <label for="spec">Specular</label>
+            <input id="spec" type="range" min="0" max="2" step="0.01" value="0.65" />
+            <output id="spec-out">0.55</output>
+          </div>
+          <div class="row">
+            <label for="rim">Rim / matcap</label>
+            <input id="rim" type="range" min="0" max="2.5" step="0.01" value="0.9" />
+            <output id="rim-out">0.80</output>
+          </div>
+          <div class="row">
+            <label for="normal-str">Normal strength</label>
+            <input id="normal-str" type="range" min="0" max="2" step="0.01" value="1" />
+            <output id="normal-str-out">1.00</output>
+          </div>
+          <div class="row toggle-row">
+            <label for="outline-toggle">Outline</label>
+            <input id="outline-toggle" type="checkbox" checked />
+            <output><span id="outline-px-out">2.0</span> px</output>
+          </div>
+          <div class="row">
+            <label for="outline-px">Outline width</label>
+            <input id="outline-px" type="range" min="0" max="6" step="0.1" value="1.7" />
+            <output id="outline-px-out2">2.0</output>
+          </div>
+        </section>
+
+        <section class="group">
+          <div class="group-title"><span>03</span> Animation</div>
+          <div id="anim-empty" class="hint">
+            No animation clip loaded yet. Clips are added as presets on request.
+          </div>
+          <div id="anim-controls" class="anim-controls hidden">
+            <select id="clip-select"></select>
+            <div class="anim-buttons">
+              <button id="anim-play" class="btn small">Pause</button>
+              <button id="anim-stop" class="btn small ghost">Stop</button>
+              <span id="anim-time" class="mono">0.00s</span>
+            </div>
+            <input id="anim-scrub" type="range" min="0" max="1" step="0.001" value="0" />
+            <div class="row">
+              <label for="anim-speed">Speed</label>
+              <input id="anim-speed" type="range" min="0.1" max="2.5" step="0.05" value="1" />
+              <output id="anim-speed-out">1.00×</output>
+            </div>
+          </div>
+        </section>
+
+        <footer class="panel-footer">
+          <div id="stats" class="stats mono">—</div>
+          <div class="hint tiny">Drag orbit · Wheel zoom · Right-drag pan</div>
+        </footer>
+      </aside>
+
+      <div id="backdrop" class="backdrop"></div>
+
+      <main id="stage">
+        <canvas id="canvas"></canvas>
+        <button id="menu-toggle" class="menu-toggle" type="button" aria-label="Open controls" aria-expanded="false">
+          <span class="burger"></span>
+          <span class="menu-label">Controls</span>
+        </button>
+        <div id="toolbar">
+          <button id="reset-view" class="tool" title="Reset camera (R)">Reset view</button>
+          <button id="outline-quick" class="tool" title="Toggle outline (O)">Outline on</button>
+          <button id="snapshot" class="tool" title="Save PNG">PNG</button>
+        </div>
+        <div id="loading" class="loading hidden">
+          <div class="spinner"></div>
+          <div id="loading-text">Loading…</div>
+        </div>
+        <div id="error" class="error hidden"></div>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
