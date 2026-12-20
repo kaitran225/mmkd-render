@@ -1,0 +1,5 @@
+{
+  "name": "MMKD Renderer — Endfield Shader WebGL",
+  "description": "WebGL2 3D character viewer with a custom GLSL Endfield cel-shader, matcap rim lighting, outlines, and animation playback controls.",
+  "requestFramePermissions": []
+}

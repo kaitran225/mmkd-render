@@ -70,7 +70,7 @@ const API_PROXY = {
 
 export default defineConfig({
   plugins: [modelAssets()],
-  server: { port: 5173, host: '0.0.0.0', proxy: API_PROXY },
-  preview: { port: 4173, host: '0.0.0.0', proxy: API_PROXY },
+  server: { port: 3000, host: '0.0.0.0', allowedHosts: true, proxy: API_PROXY },
+  preview: { port: 3000, host: '0.0.0.0', allowedHosts: true, proxy: API_PROXY },
   build: { target: 'es2022', chunkSizeWarningLimit: 1500 },
 });

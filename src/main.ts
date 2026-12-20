@@ -251,5 +251,5 @@ window.addEventListener('keydown', (e) => {
 /* -------------------------------------------------------------------------- */
 
 const urlModel = new URLSearchParams(location.search).get('model');
-const initial = MODELS.find((m) => m.id === urlModel) ?? MODELS.find((m) => m.id === 'yuzuha') ?? MODELS[0];
+const initial = MODELS.find((m) => m.id === urlModel) ?? MODELS.find((m) => m.id === 'ellen') ?? MODELS[0];
 selectModel(initial);
